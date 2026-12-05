@@ -36,7 +36,7 @@ function Get-WBConfig {
             includeSettings = $false; includeCache = $false
             confirmBeforeWrite = $true; deepVerifyByDefault = $false
             autoRefreshSeconds = 0; cloudConfigDir = ""; localRoot = ""
-            autoFixDb = $false; closeWaitSeconds = 8
+            autoFixDb = $false
         }
     }
     # 云端目录：环境变量（用户指定） > config.json > 默认推导
@@ -70,7 +70,6 @@ function Get-WBConfig {
         DeepVerifyDefault = [bool]$raw.deepVerifyByDefault
         AutoRefresh       = [int]$raw.autoRefreshSeconds
         AutoFixDb         = [bool]$raw.autoFixDb
-        CloseWaitSeconds  = [int]$( $v = [int]$(if ($raw.closeWaitSeconds) { $raw.closeWaitSeconds } else { 8 }); if ($v -lt 3) { 3 } elseif ($v -gt 30) { 30 } else { $v } )
     }
 }
 

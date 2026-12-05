@@ -230,81 +230,36 @@ function Invoke-WBCleanup {
 function Invoke-WBCloseWorkBuddy {
     <#
         关闭所有 WorkBuddy 相关进程（名称匹配 WorkBuddy*，含 app / cu / cua 等残留）。
-        第一步：对每个有主窗口的进程发 CloseMainWindow（优雅关闭，给程序保存机会）；
-        第二步：每秒轮询一次，检测进程是否全部退出且 WAL 是否已合并；
-                一旦干净立即返回，不白等；超过 MaxWaitSeconds 仍不干净才 Stop-Process -Force。
+        直接 Stop-Process -Force 结束，不做 CloseMainWindow / 等待轮询：
+        用户开启了「关闭窗口时最小化到托盘」，CloseMainWindow 只会把窗口藏进托盘，
+        进程不会退出，白等只会拖慢关闭。因此这里直接强杀，干净利落。
         只匹配 WorkBuddy*，不会碰到 Syncenter 自己的 powershell 进程。
     #>
-    param([scriptblock]$Log = $null, [int]$MaxWaitSeconds = 8)
+    param([scriptblock]$Log = $null)
     function Say([string]$m) { if ($Log) { & $Log $m } }
-    if ($MaxWaitSeconds -lt 3) { $MaxWaitSeconds = 3 }
-    if ($MaxWaitSeconds -gt 30) { $MaxWaitSeconds = 30 }
 
     $before = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
     if ($before.Count -eq 0) {
         Say "没有检测到 WorkBuddy 进程，无需关闭。"
-        return [pscustomobject]@{ Before=0; Graceful=0; Forced=0; Remaining=0; Ok=$true; WaitedSec=0; CleanExit=$true }
+        return [pscustomobject]@{ Before=0; Graceful=0; Forced=0; Remaining=0; Ok=$true }
     }
     Say ("检测到 " + $before.Count + " 个 WorkBuddy 进程：" + (($before | ForEach-Object { $_.ProcessName }) -join ", "))
-
-    $graceful = 0
-    foreach ($p in $before) {
-        try {
-            if ($p.CloseMainWindow()) { $graceful++ }
-        } catch { }
-    }
-    Say ("已向 " + $graceful + " 个进程发送优雅关闭请求，最长等待 $MaxWaitSeconds 秒（每秒检测一次）…")
-
-    # 每秒轮询：进程全退 + WAL 已合并（wal 消失或与主库同时不再增长）即视为干净退出。
-    # WAL 是否合并靠两个条件之一：文件不存在，或文件大小不再变化且进程已全退。
-    $waited = 0
-    $clean = $false
-    $dbRoot = Join-Path $env:USERPROFILE ".workbuddy"
-    $walPath = Join-Path $dbRoot "workbuddy.db-wal"
-    $lastWalSize = -1
-    $stableCount = 0
-    while ($waited -lt $MaxWaitSeconds) {
-        Start-Sleep -Seconds 1
-        $waited++
-        $alive = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
-        $walSize = -1
-        if (Test-Path $walPath) {
-            try { $walSize = (Get-Item $walPath -ErrorAction Stop).Length } catch { $walSize = -1 }
-        }
-        # 进程全退是主判据；WAL 若仍存在，需连续两次大小不变（说明不再写入）
-        if ($alive.Count -eq 0) {
-            if ($walSize -lt 0) { $clean = $true; break }
-            if ($walSize -eq $lastWalSize) { $stableCount++ } else { $stableCount = 0 }
-            $lastWalSize = $walSize
-            if ($stableCount -ge 2) { $clean = $true; break }
-        } else {
-            $lastWalSize = -1; $stableCount = 0
-        }
-        if ($waited -lt $MaxWaitSeconds) {
-            Say ("  第 $waited 秒：仍有 " + $alive.Count + " 个进程" + $(if ($walSize -ge 0) { "，WAL $walSize 字节" } else { "，WAL 已合并" }) + "，继续等待…")
-        }
-    }
+    Say "直接结束全部 WorkBuddy 进程（已开启托盘模式，跳过无效的优雅关闭请求）…"
 
     $forced = 0
-    if (-not $clean) {
-        Say ("等待 $waited 秒仍未干净退出，强制清理残留进程…")
-        $mid = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
-        foreach ($p in $mid) {
-            try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $forced++ }
-            catch { Say ("  强制结束进程 " + $p.Id + " 失败：" + $_.Exception.Message) }
-        }
-        Start-Sleep -Milliseconds 800
-    } else {
-        Say ("优雅退出成功（等待 $waited 秒，无需强杀）。")
+    foreach ($p in $before) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $forced++ }
+        catch { Say ("  强制结束进程 " + $p.Id + " 失败：" + $_.Exception.Message) }
     }
+    if ($forced -gt 0) { Say ("已结束 " + $forced + " 个进程。") }
 
+    Start-Sleep -Milliseconds 800
     $after = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
     Say ("关闭完成：剩余 " + $after.Count + " 个进程。")
 
     return [pscustomobject]@{
-        Before = $before.Count; Graceful = $graceful; Forced = $forced
+        Before = $before.Count; Graceful = 0; Forced = $forced
         Remaining = $after.Count; Ok = ($after.Count -eq 0)
-        WaitedSec = $waited; CleanExit = $clean
     }
 }
 
