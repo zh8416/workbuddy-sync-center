@@ -19,10 +19,16 @@ $script:ConfigDir   = if ($env:WB_CLOUD_DIR) { $env:WB_CLOUD_DIR } else { Split-
 
 function Get-WBConfig {
     <# 读取 config.json，空路径自动推导，返回统一对象 #>
-    $path = Join-Path $script:EmbeddedDir "config.json"
+    # 配置优先从用户数据目录读（设置页 Save-WBConfigValue 写在这里），
+    # 兼容旧版放在安装目录 EmbeddedDir 的 config.json。
+    $path = Join-Path $script:SyncDir "config.json"
+    $legacyPath = Join-Path $script:EmbeddedDir "config.json"
     $raw = $null
     if (Test-Path $path) {
         try { $raw = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $raw = $null }
+    }
+    if (-not $raw -and (Test-Path $legacyPath)) {
+        try { $raw = Get-Content $legacyPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $raw = $null }
     }
     if (-not $raw) {
         $raw = [pscustomobject]@{
@@ -30,6 +36,7 @@ function Get-WBConfig {
             includeSettings = $false; includeCache = $false
             confirmBeforeWrite = $true; deepVerifyByDefault = $false
             autoRefreshSeconds = 0; cloudConfigDir = ""; localRoot = ""
+            autoFixDb = $false
         }
     }
     # 云端目录：环境变量（用户指定） > config.json > 默认推导
@@ -62,6 +69,7 @@ function Get-WBConfig {
         ConfirmBeforeWrite= [bool]$raw.confirmBeforeWrite
         DeepVerifyDefault = [bool]$raw.deepVerifyByDefault
         AutoRefresh       = [int]$raw.autoRefreshSeconds
+        AutoFixDb         = [bool]$raw.autoFixDb
     }
 }
 

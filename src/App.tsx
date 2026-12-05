@@ -45,6 +45,51 @@ interface ProgressState {
   phase: "start" | "step" | "done" | "error" | "";
 }
 
+// 数据库健康状态（只读检查 / 修复结果）
+interface DbHealth {
+  status: "healthy" | "warning" | "critical" | "skipped" | "";
+  headline: string;
+  details: string[];
+  suggestions: string[];
+  canFix: boolean;
+  files: { name: string; exists: boolean; size: number; time: string }[];
+  workBuddyRunning: boolean;
+  dbPath: string;
+  checkedAt: string;
+}
+
+// 数据库修复结果
+interface DbFixResult {
+  ok: boolean;
+  code: string;
+  message: string;
+  renamed: string[];
+  skipped: string[];
+  backupDir: string;
+  status: string;
+  headline: string;
+}
+
+function normalizeDbHealth(d: any): DbHealth {
+  const files = Array.isArray(d?.Files) ? d.Files : Array.isArray(d?.files) ? d.files : [];
+  return {
+    status: d?.Status ?? d?.status ?? "",
+    headline: d?.Headline ?? d?.headline ?? "",
+    details: Array.isArray(d?.Details) ? d.Details : Array.isArray(d?.details) ? d.details : [],
+    suggestions: Array.isArray(d?.Suggestions) ? d.Suggestions : Array.isArray(d?.suggestions) ? d.suggestions : [],
+    canFix: !!(d?.CanFix ?? d?.canFix ?? false),
+    files: files.map((f: any) => ({
+      name: f.Name ?? f.name ?? "",
+      exists: !!(f.Exists ?? f.exists ?? false),
+      size: Number(f.Size ?? f.size ?? 0),
+      time: f.Time ?? f.time ?? "",
+    })),
+    workBuddyRunning: !!(d?.WorkBuddyRunning ?? d?.workBuddyRunning ?? false),
+    dbPath: d?.DbPath ?? d?.dbPath ?? "",
+    checkedAt: d?.CheckedAt ?? d?.checkedAt ?? "",
+  };
+}
+
 const ACTION_LABELS: Record<string, string> = {
   merge: "智能双向合并",
   pull: "拉取 PULL",
@@ -57,6 +102,8 @@ const ACTION_LABELS: Record<string, string> = {
   "cleanup-run": "执行备份清理",
   restoresessions: "恢复缺失会话",
   closewb: "关闭 WorkBuddy",
+  "db-health": "数据库健康检查",
+  "db-fix": "修复数据库",
 };
 
 function progressPercent(p: ProgressState | null, action?: string): number {
@@ -229,6 +276,10 @@ export default function App() {
   const [setupDone, setSetupDone] = useState(false);
   const [statusReady, setStatusReady] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
+  // 数据库健康：启动时 / 同步操作后检查，必要时自动修复
+  const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
+  const [dbFix, setDbFix] = useState<DbFixResult | null>(null);
+  const [autoFixDb, setAutoFixDb] = useState(false);
 
   // 主题：模块加载时读取选择并跟随系统；系统主题变化时自动更新实际主题
   useEffect(() => {
@@ -256,6 +307,51 @@ export default function App() {
     }
   }, []);
 
+  // 数据库健康检查：只读；当发现可安全修复的残留且已开启自动修复时，紧接着修复一次。
+  // autoFixEnabled 显式传入，避免依赖 state 闭包导致首次启动读到旧值。
+  const checkDbHealth = useCallback(async (opts: { deep?: boolean; quiet?: boolean } = {}) => {
+    try {
+      // 每次检查都读一次配置，确保设置页改了自动修复开关后立即生效
+      let autoFix = false;
+      if (isTauri) {
+        try {
+          const cfg = await runAction("config-get");
+          autoFix = !!(cfg.data?.AutoFixDb ?? cfg.data?.autoFixDb ?? false);
+        } catch { /* 读不到配置时按关闭处理，安全优先 */ }
+      }
+      setAutoFixDb(autoFix);
+      const r = await runAction("db-health", { deep: !!opts.deep });
+      if (!r.ok || !r.data) return;
+      let h = normalizeDbHealth(r.data);
+      setDbHealth(h);
+      if (autoFix && h.canFix && !h.workBuddyRunning) {
+        const fx = await runAction("db-fix");
+        if (fx.data) {
+          const fr: DbFixResult = {
+            ok: !!fx.ok,
+            code: fx.data.Code ?? fx.data.code ?? "",
+            message: fx.data.Message ?? fx.data.message ?? "",
+            renamed: Array.isArray(fx.data.Renamed) ? fx.data.Renamed : [],
+            skipped: Array.isArray(fx.data.Skipped) ? fx.data.Skipped : [],
+            backupDir: fx.data.BackupDir ?? "",
+            status: fx.data.Status ?? "",
+            headline: fx.data.Headline ?? "",
+          };
+          setDbFix(fr);
+          // 修复后重新检查，刷新为 healthy
+          const r2 = await runAction("db-health");
+          if (r2.ok && r2.data) setDbHealth(normalizeDbHealth(r2.data));
+          if (!opts.quiet) {
+            setToast({ kind: fr.ok ? "ok" : "err", text: fr.ok ? L("已自动修复数据库残留") : fr.message });
+          }
+        }
+      }
+    } catch {
+      // 健康检查失败不应影响主流程，静默即可
+    }
+    // autoFixDb 总是由调用方显式传入，故不列入依赖，避免 state 变化触发循环检查
+  }, []);
+
   useEffect(() => {
     // 首次启动：检查是否已配置云端目录
     // 加超时兜底：即使 invoke 卡住/失败，也绝不让它把界面卡在空白状态
@@ -273,6 +369,8 @@ export default function App() {
   useEffect(() => {
     if (!setupDone) return;
     refresh();
+    // 启动时：做一次数据库健康检查（静默，不打断用户；开关由检查函数自行读取）
+    void checkDbHealth({ quiet: true });
     if (!isTauri) return;
     let unlisten: (() => void) | undefined;
     listen<{ action: string; line?: string; step?: number; total?: number; label?: string; phase?: string }>("sync-progress", (e) => {
@@ -292,7 +390,7 @@ export default function App() {
       }
     }).then((fn) => { unlisten = fn; });
     return () => { unlisten?.(); };
-  }, [refresh, setupDone]);
+  }, [refresh, setupDone, checkDbHealth]);
 
   const doAction = useCallback(async (action: string, opts: { force?: boolean; deep?: boolean } = {}) => {
     if (busy) return;
@@ -312,6 +410,10 @@ export default function App() {
       if (action !== "status") {
         setToast({ kind: "ok", text: "操作完成" });
         await refresh();
+        // 同步操作完成后做一次数据库健康检查（拉取/推送/合并最易留下锁残留）
+        if (action === "pull" || action === "push" || action === "merge") {
+          void checkDbHealth({ quiet: false });
+        }
       }
       return r;
     } catch (e: any) {
@@ -321,7 +423,7 @@ export default function App() {
       // 完成后把 100% 保留一会儿，让用户看清「确实点过、确实做完了」
       if (action !== "status") window.setTimeout(() => setProgress(null), 2500);
     }
-  }, [busy, refresh]);
+  }, [busy, refresh, checkDbHealth]);
 
   useEffect(() => {
     if (!toast) return;
@@ -386,9 +488,9 @@ export default function App() {
 
         <ProgressBanner progress={progress} busy={busy} />
         <div className="content">
-          {active === "dashboard" && <Dashboard v={verdict} doAction={doAction} onRefresh={refresh} busy={busy} progress={progress} />}
+          {active === "dashboard" && <Dashboard v={verdict} doAction={doAction} onRefresh={refresh} busy={busy} progress={progress} dbHealth={dbHealth} dbFix={dbFix} />}
           {active === "verify" && <VerifyView doAction={doAction} />}
-          {active === "sync" && <SyncView doAction={doAction} busy={busy} logs={logs} v={verdict} progress={progress} />}
+          {active === "sync" && <SyncView doAction={doAction} busy={busy} logs={logs} v={verdict} progress={progress} dbHealth={dbHealth} />}
           {active === "audit" && <AuditView />}
           {active === "backup" && <BackupView doAction={doAction} />}
           {active === "runbook" && <RunbookView doAction={doAction} />}
@@ -444,9 +546,55 @@ function ProgressBanner({ progress, busy }: { progress: ProgressState | null; bu
   );
 }
 
+/* ------------------------------ 数据库健康卡片 ------------------------------ */
+function DbHealthCard({ health, fix, doAction, busy }: {
+  health: DbHealth | null; fix: DbFixResult | null; doAction: any; busy: boolean;
+}) {
+  const status = health?.status || "";
+  const icon = status === "healthy" ? "✓" : status === "critical" ? "✕" : status === "warning" ? "!" : "·";
+  const tone = status || "idle";
+  const canFix = !!health?.canFix && !health?.workBuddyRunning;
+  return (
+    <div className={`db-health ${tone}`}>
+      <div className="db-health-head">
+        <span className="db-health-icon">{icon}</span>
+        <div className="db-health-title">
+          <strong>{L("数据库健康")}</strong>
+          <span>{health?.headline || L("尚未检查")}</span>
+        </div>
+        <div className="db-health-actions">
+          <button className="btn ghost small" disabled={busy} onClick={() => doAction("db-health")}>{L("重新检查")}</button>
+          <button className="btn small" disabled={busy || !canFix} title={canFix ? "" : L("仅在 WorkBuddy 关闭且存在可安全清理的残留时可用")}
+            onClick={() => doAction("db-fix")}>{L("修复数据库")}</button>
+        </div>
+      </div>
+      {!!health?.details?.length && (
+        <ul className="db-health-list">
+          {health.details.map((d, i) => <li key={i}>{d}</li>)}
+        </ul>
+      )}
+      {!!health?.suggestions?.length && (
+        <ul className="db-health-list suggest">
+          {health.suggestions.map((s, i) => <li key={i}>{s}</li>)}
+        </ul>
+      )}
+      {fix && (
+        <div className={`db-fix-result ${fix.ok ? "ok" : "err"}`}>
+          {fix.ok ? `${L("已清理")} ${fix.renamed.length} ${L("个残留文件")}` : fix.message}
+          {fix.backupDir && <span className="muted"> · {L("备份")}: {fix.backupDir}</span>}
+        </div>
+      )}
+      {health?.workBuddyRunning && (
+        <div className="db-health-note">{L("WorkBuddy 运行中，检查已跳过；完全退出后可重新检查。")}</div>
+      )}
+    </div>
+  );
+}
+
 /* ------------------------------ 仪表盘 ------------------------------ */
-function Dashboard({ v, doAction, onRefresh, busy, progress }: {
+function Dashboard({ v, doAction, onRefresh, busy, progress, dbHealth, dbFix }: {
   v: Verdict | null; doAction: any; onRefresh: any; busy: boolean; progress: ProgressState | null;
+  dbHealth: DbHealth | null; dbFix: DbFixResult | null;
 }) {
   const level = v?.level ?? "ok";
   const localAhead = !!v?.localAhead;
@@ -484,6 +632,8 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
         </div>
         <button className="btn ghost small" onClick={onRefresh}>{L("刷新状态")}</button>
       </div>
+
+      <DbHealthCard health={dbHealth} fix={dbFix} doAction={doAction} busy={busy} />
 
       <div className="section-title">{L("设备信息")}</div>
       <div className="info-grid">
@@ -624,8 +774,9 @@ function VerifyView({ doAction }: { doAction: any }) {
 }
 
 /* ------------------------------ 同步操作 ------------------------------ */
-function SyncView({ doAction, busy, logs, v, progress }: {
+function SyncView({ doAction, busy, logs, v, progress, dbHealth }: {
   doAction: any; busy: boolean; logs: string[]; v: Verdict | null; progress: ProgressState | null;
+  dbHealth: DbHealth | null;
 }) {
   return (
     <div className="view">
@@ -639,6 +790,8 @@ function SyncView({ doAction, busy, logs, v, progress }: {
         <ActionCard title="智能双向合并" desc="双向分歧时首选" tone="primary" active={busy && progress?.action === "merge"} progress={progressPercent(progress, "merge")} onClick={() => doAction("merge")} />
         <ActionCard title="修复分组归属" desc="分组认领到本机并清理重复" tone="dim" active={busy && progress?.action === "fixgroups"} progress={progressPercent(progress, "fixgroups")} onClick={() => doAction("fixgroups")} />
         <ActionCard title="修复项目目录" desc="修正 slug 不匹配的目录名" tone="dim" active={busy && progress?.action === "fixdir"} progress={progressPercent(progress, "fixdir")} onClick={() => doAction("fixdir")} />
+        <ActionCard title="数据库健康检查" desc={dbHealth?.headline || "只读检查数据库残留锁文件"} tone={dbHealth?.status === "warning" ? "rec" : "dim"} active={busy && progress?.action === "db-health"} progress={progressPercent(progress, "db-health")} onClick={() => doAction("db-health")} />
+        <ActionCard title="修复数据库" desc="关闭 WorkBuddy 后清理残留锁文件（先备份）" tone={dbHealth?.canFix ? "rec" : "dim"} disabled={!dbHealth?.canFix} disabledReason={dbHealth?.workBuddyRunning ? "请先关闭 WorkBuddy" : "未发现可安全清理的残留"} active={busy && progress?.action === "db-fix"} progress={progressPercent(progress, "db-fix")} onClick={() => doAction("db-fix")} />
         <ActionCard title="强制推送" desc="跳过守卫，谨慎使用" tone="danger" active={busy && progress?.action === "push"} progress={progressPercent(progress, "push")} onClick={() => doAction("push", { force: true })} />
       </div>
       <div className="log-panel">
@@ -919,6 +1072,7 @@ function SettingsView() {
           includeSettings: !!form.IncludeSettings,
           includeCache: !!form.IncludeCache,
           autoRefreshSeconds: Number(form.AutoRefresh),
+          autoFixDb: !!form.AutoFixDb,
         },
       });
       // 同步根目录属于本机设置，写入 settings.json（桥接环境变量据此注入）
@@ -991,6 +1145,10 @@ function SettingsView() {
           <div className="setting-row">
             <div><strong>{L("状态自动刷新间隔")}</strong><span>{L("0 表示不自动刷新")}</span></div>
             <input type="number" min="0" max="3600" value={form.AutoRefresh ?? 0} onChange={(e) => set("AutoRefresh", e.target.value)} />
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("自动修复数据库残留")}</strong><span>{L("启动时及同步操作后检查；发现可安全清理的残留时自动备份并改名，绝不删除数据")}</span></div>
+            <input type="checkbox" checked={!!form.AutoFixDb} onChange={(e) => set("AutoFixDb", e.target.checked)} />
           </div>
           <div className="setting-foot">
             <span className={msg.startsWith("✓") ? "ok-text" : "warn-text"}>{msg}</span>

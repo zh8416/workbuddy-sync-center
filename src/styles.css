@@ -337,3 +337,34 @@ select:focus, .filter-input:focus { border-color: var(--accent); }
 .inline-check input { accent-color: var(--accent); }
 .sidebar-foot { flex-wrap: wrap; gap: 6px; }
 .theme-btn { min-width: 52px; }
+
+/* ============ 数据库健康卡片 ============ */
+.db-health {
+  background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--muted);
+  border-radius: 10px; padding: 14px 16px; margin-bottom: 22px;
+}
+.db-health.healthy { border-left-color: var(--ok); }
+.db-health.warning { border-left-color: var(--warn); }
+.db-health.critical { border-left-color: var(--danger); }
+.db-health-head { display: flex; align-items: center; gap: 12px; }
+.db-health-icon {
+  width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px;
+  background: var(--panel-2); color: var(--muted);
+}
+.db-health.healthy .db-health-icon { background: var(--ok-soft); color: var(--ok); }
+.db-health.warning .db-health-icon { background: var(--warn-soft); color: var(--warn); }
+.db-health.critical .db-health-icon { background: var(--danger-soft); color: var(--danger); }
+.db-health-title { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.db-health-title strong { font-size: 13px; color: var(--text); }
+.db-health-title span { font-size: 12px; color: var(--muted); }
+.db-health-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.db-health-list { margin: 10px 0 0 38px; padding-left: 16px; }
+.db-health-list li { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin: 2px 0; }
+.db-health-list.suggest li { color: var(--accent); }
+.db-health-note { margin: 10px 0 0 38px; font-size: 11.5px; color: var(--warn); }
+.db-fix-result {
+  margin: 10px 0 0 38px; padding: 8px 12px; border-radius: 6px; font-size: 11.5px; line-height: 1.5;
+}
+.db-fix-result.ok { background: var(--ok-soft); color: var(--ok); }
+.db-fix-result.err { background: var(--danger-soft); color: var(--danger); }

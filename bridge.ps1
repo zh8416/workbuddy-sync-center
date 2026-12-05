@@ -53,6 +53,7 @@ Import-Module (Join-Path $LibDir "core-backup.psm1")   -Force -DisableNameChecki
 Import-Module (Join-Path $LibDir "core-audit.psm1")    -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-sync.psm1")     -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-probe.psm1")    -Force -DisableNameChecking
+Import-Module (Join-Path $LibDir "core-dbhealth.psm1") -Force -DisableNameChecking
 
 # 把非 ASCII 字符转义成 \uXXXX，确保 stdout 是纯 ASCII，
 # 彻底规避 PowerShell 5.1 子进程 OEM 代码页（GBK）导致的中文乱码/JSON 截断。
@@ -132,6 +133,37 @@ try {
                 LocalShow=$cfg.LocalProjects; CloudShow=$cfg.CloudProjects
                 Skills=(Get-WBSkillCount -Config $cfg)
                 CloudDir=$cfg.CloudConfigDir
+            })
+        }
+        "db-health" {
+            # 只读数据库健康检查；Deep=true 时额外做完整性校验
+            $lr = if ($Extra.LocalRoot) { [string]$Extra.LocalRoot } else { "" }
+            $h = Get-WBDbHealth -LocalRoot $lr -Deep:$Deep
+            Out-Result ([pscustomobject]@{
+                Ok=$true; Status=$h.Status; Headline=$h.Headline
+                Details=@($h.Details); Suggestions=@($h.Suggestions)
+                CanFix=[bool]$h.CanFix; Files=@($h.Files)
+                WorkBuddyRunning=[bool]$h.WorkBuddyRunning
+                DbPath=$h.DbPath; Integrity=$h.Integrity; CheckedAt=$h.CheckedAt
+            })
+        }
+        "db-fix" {
+            # 修复残留锁文件：仅 WorkBuddy 完全关闭时执行，先备份再改名（不删除）
+            $lr = if ($Extra.LocalRoot) { [string]$Extra.LocalRoot } else { "" }
+            & $script:Log "检查数据库健康状态…"
+            $h = Get-WBDbHealth -LocalRoot $lr
+            if ($h.WorkBuddyRunning) {
+                Out-Result ([pscustomobject]@{ Ok=$false; Code="WBRUNNING"; Message="WorkBuddy 正在运行，请先完全退出（含托盘）再修复。"; Status=$h.Status })
+                return
+            }
+            & $script:Log "备份并清理数据库残留文件…"
+            $r = Invoke-WBDbFix -LocalRoot $lr -Log $script:Log
+            if ($r.Health) { & $script:Log "修复后状态：" + $r.Health.Headline }
+            Out-Result ([pscustomobject]@{
+                Ok=[bool]$r.Ok; Code=$r.Code; Message=$r.Message
+                Renamed=@($r.Renamed); Skipped=@($r.Skipped); BackupDir=$r.BackupDir
+                Status=$(if($r.Health){$r.Health.Status}else{"unknown"})
+                Headline=$(if($r.Health){$r.Health.Headline}else{$r.Message})
             })
         }
         "verify" {
@@ -248,13 +280,13 @@ try {
                 KeepLocal=$cfg.KeepLocal; KeepCloud=$cfg.KeepCloud
                 DeepVerifyDefault=$cfg.DeepVerifyDefault; ConfirmBeforeWrite=$cfg.ConfirmBeforeWrite
                 IncludeSettings=$cfg.IncludeSettings; IncludeCache=$cfg.IncludeCache
-                AutoRefresh=$cfg.AutoRefresh
+                AutoRefresh=$cfg.AutoRefresh; AutoFixDb=$cfg.AutoFixDb
                 CloudDir=$cfg.CloudConfigDir; LocalRoot=$cfg.LocalRoot
                 SyncRoot=$(if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { "" })
             })
         }
         "config-set" {
-            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds')) {
+            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb')) {
                 if ($null -ne $Extra.PSObject.Properties[$k]) { Save-WBConfigValue -Key $k -Value $Extra.$k }
             }
             $cfg = Get-WBConfig
