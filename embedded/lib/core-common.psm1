@@ -10,7 +10,11 @@
 #   2) 环境变量 WB_EMBEDDED_DIR    —— 安装包内的 embedded 目录（放 config/rules/help）
 #   3) 老式布局推导（兼容直接在 WorkBuddy-Config\SyncCenter 下运行）
 $script:EmbeddedDir = if ($env:WB_EMBEDDED_DIR) { $env:WB_EMBEDDED_DIR } else { Split-Path $PSScriptRoot -Parent }
-$script:SyncDir     = $script:EmbeddedDir
+# 用户数据（操作记录 / 运行日志）放到 APPDATA，不随安装包卸载丢失。
+# WB_USER_DATA_DIR 由 Rust 后端注入；独立脚本运行时回退到 %APPDATA%\WB-Sync-Center。
+$script:SyncDir     = if ($env:WB_USER_DATA_DIR) { $env:WB_USER_DATA_DIR }
+                      else { Join-Path $env:APPDATA "WB-Sync-Center" }
+if (-not (Test-Path $script:SyncDir)) { New-Item -ItemType Directory -Path $script:SyncDir -Force | Out-Null }
 $script:ConfigDir   = if ($env:WB_CLOUD_DIR) { $env:WB_CLOUD_DIR } else { Split-Path $script:EmbeddedDir -Parent }
 
 function Get-WBConfig {

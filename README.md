@@ -1,64 +1,74 @@
-# WorkBuddy 同步中心（Tauri 版）
+# WB Sync Center
 
-多台电脑之间同步 WorkBuddy 对话数据的桌面客户端。界面仿「烟雨OTA工具箱」的主框架，业务逻辑完全复用现有 PowerShell 同步内核。
+Unofficial third-party desktop client for syncing WorkBuddy conversation data across multiple computers.
+Not affiliated with, endorsed by, or connected to WorkBuddy or its publisher.
 
-## 设计原则
+中文说明见下方；English first for public readers.
 
-1. **不重写业务逻辑**：所有同步逻辑（DB 并集合并、jsonl 校验、快照、备份）都在内置 PowerShell 模块里，Tauri 只负责界面和调用。
-2. **零硬编码路径**：不再写死 `D:\OneDrive\WorkBuddy-Config`。首次启动时用户指定云端同步目录，配置保存在本机 `%APPDATA%\WorkBuddySyncCenter\settings.json`。
-3. **脚本内置**：`embedded/lib/*.psm1`、`rules.json`、`help.json`、`workbuddy-sync.ps1` 随安装包分发，运行时从程序目录读取。
-4. **敏感信息**：仓库中不含任何凭证/密钥。mock 数据里的机器名是占位符。详见下方"仓库与隐私"。
+---
 
-## 项目结构
+## What it does
 
-```
-SyncCenter-Tauri/
-├── src/                      # React 前端
-│   ├── App.tsx               # 全部界面（侧边栏/仪表盘/各视图/首启向导）
-│   └── styles.css            # 明暗双主题，CSS 变量
-├── src-tauri/
-│   ├── src/lib.rs            # Rust 后端：命令桥接、配置读写、进度事件
-│   ├── tauri.conf.json       # 窗口、打包、资源
-│   └── icons/                # 应用图标
-├── embedded/                 # 内置 PowerShell 内核（从 OneDrive 复制）
-│   ├── lib/*.psm1
-│   ├── rules.json
-│   ├── help.json
-│   └── workbuddy-sync.ps1
-├── bridge.ps1                # PowerShell 桥接层（UTF-8 BOM + ASCII JSON 输出）
-└── scripts/gen-icon.mjs      # 图标生成脚本
-```
+WorkBuddy stores conversation data in two places: a `workbuddy.db` metadata file and `projects/**/*.jsonl`
+transcripts. Syncing only one of them loses data. This tool wraps the existing PowerShell sync kernel in a
+Tauri 2 desktop app and adds:
 
-## 关键实现细节
+- **Status verdict** on launch — reads local and cloud snapshots, process state, and gives a clear
+  recommendation (pull / push / smart merge / resolve first).
+- **Smart two-way merge** with structured progress (step N of M) and automatic backups.
+- **Audit log** aggregated from every device (one JSONL file per machine, safe on OneDrive).
+- **Backup management**, **transcript verification**, **runbook**, and **help** — all reading bundled resources.
+- **First-run probe** — detects whether this is a brand-new PC, a returning machine with existing sync data,
+  or an already-configured machine, and shows the evidence. It never modifies files during detection.
+- **Data-format compatibility check** — recognizes the known v1 format (`spaces.device_id` + JSONL) and
+  warns when WorkBuddy's format is unrecognized, instead of failing silently.
 
-### PowerShell 输出编码
-PowerShell 5.1 子进程走 OEM 代码页（GBK），中文 JSON 会被截断。`bridge.ps1` 用 `ConvertTo-AsciiJson` 把所有非 ASCII 字符转成 `\uXXXX`，输出纯 ASCII。前端 `JSON.parse` 和 Rust `serde_json` 会自动还原中文。
+## Requirements
 
-### 路径注入
-内置版 `core-common.psm1` 用环境变量 `WB_CLOUD_DIR` 覆盖云端目录，`WB_EMBEDDED_DIR` 指定内置资源目录。这两个变量由 Rust 后端在调用桥接脚本时注入。
+| Item | Requirement |
+|---|---|
+| OS | Windows 10 64-bit (22H2 / build 19045+ recommended) or Windows 11 64-bit. Windows 7/8 and 32-bit are not supported. |
+| Runtime | WebView2 Runtime (preinstalled on Windows 11 and recent Windows 10), VC++ 2015-2022 x64. |
+| PowerShell | 5.1 (built into Windows 10/11). The app invokes it with `-ExecutionPolicy Bypass`; you do **not** need to change your execution policy. |
+| WorkBuddy | Must be installed and signed in to the same cloud-drive account on every device. |
+| Cloud drive | OneDrive (personal or work) with a shared folder that all devices point to. |
+| Privileges | Administrator for installation only; normal use does not require elevation. |
+| Network | Required for the first sync and whenever the cloud drive is not fully downloaded. |
+| Disk | Installer ~3 MB; allow several GB for sync data and backups. |
 
-### 配置存储
-`settings.json` 存在 `%APPDATA%\WorkBuddySyncCenter\`，**不进 OneDrive，不进仓库**，避免同步冲突和隐私泄露。
+Chinese folder names and paths containing spaces are supported.
 
-## 仓库与隐私
-
-- **建议使用私有仓库**（`github.com/zh8416/`，私有免费）
-- 扫描结果：无 API key / token / 密码
-- 低敏信息：mock 数据已脱敏为占位机器名、`<云端目录>`；`rules.json` 中仍有通用路径描述（非个人路径）
-- 若将来转公开：需再处理 `embedded/` 里脚本注释中的通用路径文字，并加 `.gitignore` 排除 `settings.json`、`audit/`、`logs/`
-
-## 构建
+## Build from source
 
 ```bash
 npm install
 npm run tauri build
 ```
 
-产物在 `src-tauri/target/release/bundle/nsis/`。
+The installer appears in `src-tauri/target/release/bundle/nsis/`.
+For CI, `.github/workflows/build.yml` builds on `windows-latest` and stamps the version with a Beijing-time
+timestamp (e.g. `1.0.0+20261205.1830`) so older and newer installers are easy to distinguish.
 
-## 前置依赖
+## Repository and privacy
 
-- Node.js 22+
-- Rust（MSVC 或 GNU 工具链）
-- WebView2 Runtime
-- Windows 10 1809+
+- The repository contains **no credentials, tokens, or passwords**.
+- Settings live in `%APPDATA%\com.wbsync.center\settings.json` on each machine — never in the cloud folder or the repo.
+- Audit records and logs live under `%APPDATA%`, so uninstalling the app does **not** delete them.
+- Backups live in `~\.workbuddy\sync-backups` (local) and `<cloud>\shared-backups` (cloud), outside the install directory.
+
+## 中文速览
+
+- 非官方第三方工具，与 WorkBuddy 官方无关。
+- 需要：Windows 10/11 64 位、WebView2、PowerShell 5.1、OneDrive、已安装并登录同一账号的 WorkBuddy。
+- 安装需管理员，日常使用不需要；中文路径已支持。
+- 首次启动会**只读探测**本机状态（全新机 / 历史用户 / 已配置），历史用户不会覆盖任何数据。
+- 配置和日志放在 `%APPDATA%`，备份放在 `.workbuddy` 和云端目录——卸载程序不会删除它们。
+- 未签名安装包会触发 SmartScreen 警告，这是正常的；自行编译时也一样。
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Issues and pull requests are welcome.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -9,9 +9,13 @@ src-tauri/target/
 .env.*
 settings.json
 
-# 运行时数据
+# 运行时数据（绝不入库：可能含真实路径与对话索引）
 audit/
 logs/
+cache/
+embedded/audit/
+embedded/logs/
+embedded/cache/*.json
 
 # 系统文件
 Thumbs.db

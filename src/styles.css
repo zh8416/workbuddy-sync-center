@@ -314,3 +314,11 @@ select:focus, .filter-input:focus { border-color: var(--accent); }
 .toast.ok { background: var(--ok); color: #052e1a; }
 .toast.err { background: var(--danger); color: #fff; }
 @keyframes slidein { from { transform: translateY(12px); opacity: 0; } }
+
+/* ============ 首启探测 / 语言 ============ */
+.probe-signals { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin-top: 4px; }
+.probe-signals b { color: var(--text); }
+.inline-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); }
+.inline-check input { accent-color: var(--accent); }
+.sidebar-foot { flex-wrap: wrap; gap: 6px; }
+.theme-btn { min-width: 52px; }

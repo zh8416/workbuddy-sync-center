@@ -91,7 +91,8 @@ function Write-Err($m)  { Write-Host "[FAIL] $m" -ForegroundColor Red }
 function Get-Stamp      { Get-Date -Format "yyyyMMdd-HHmmss" }
 
 $ConfigDir   = $PSScriptRoot
-$SyncRoot    = Split-Path $ConfigDir -Parent
+# 同步根目录：优先使用向导/设置里显式指定的 WB_SYNC_ROOT，否则退回旧推导（父目录）。
+$SyncRoot    = if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { Split-Path $ConfigDir -Parent }
 $SharedDir   = Join-Path $ConfigDir "shared"
 $CloudState  = Join-Path $ConfigDir "sync-state.json"
 $Root        = Join-Path $env:USERPROFILE ".workbuddy"

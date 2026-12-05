@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 'lts/*'
           cache: 'npm'
@@ -35,14 +35,30 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # 云端包打北京时间时间戳：产物文件名/Release 标题都会带日期时间，便于判断新旧。
+      # 只改构建机上的 tauri.conf.json，不写回仓库。
+      - name: Stamp build timestamp
+        shell: pwsh
+        run: |
+          $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyyMMdd.HHmm')
+          $ver = "1.0.0+$stamp"
+          $path = 'src-tauri/tauri.conf.json'
+          $raw = [System.IO.File]::ReadAllText($path)
+          $raw = $raw -replace '("version"\s*:\s*")[^"]+(")', ('${1}' + $ver + '${2}')
+          [System.IO.File]::WriteAllText($path, $raw, (New-Object System.Text.UTF8Encoding($false)))
+          "STAMPED_VERSION=$ver" >> $env:GITHUB_ENV
+
       - name: Build and bundle (NSIS)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('manual-{0}', github.run_number) }}
-          releaseName: 'WorkBuddy 同步中心 v__VERSION__'
-          releaseBody: 'Windows 安装包（NSIS）。下载后双击安装即可。'
+          releaseName: 'WB Sync Center v__VERSION__'
+          releaseBody: |
+            Windows installer (NSIS). Double-click to install.
+            Version suffix is the Beijing-time build timestamp, e.g. 1.0.0+20261205.1830.
+            Unofficial third-party tool; not affiliated with WorkBuddy.
           releaseDraft: true
           prerelease: false
           args: ''

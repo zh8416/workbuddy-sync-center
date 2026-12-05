@@ -33,12 +33,17 @@ fn clean_path(p: &std::path::Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
-/// 用户配置存到 %APPDATA%\WorkBuddySyncCenter\settings.json（不进 OneDrive，避免同步冲突）
+/// 用户配置存到 %APPDATA% 下（不进 OneDrive，避免同步冲突）。
+/// v1.1 起 identifier 改为 com.wbsync.center，首次读取时自动迁移旧版配置。
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(default)]
 struct Settings {
     cloud_dir: String,
+    /// 显式同步根目录。为空时脚本仍按旧逻辑推导，但不作为产品假设。
+    sync_root: String,
     local_root: String,
+    /// 本机 WorkBuddy 数据目录，默认 %USERPROFILE%\.workbuddy
+    local_root_override: String,
     keep_local: i32,
     keep_cloud: i32,
     deep_verify: bool,
@@ -48,7 +53,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             cloud_dir: String::new(),
+            sync_root: String::new(),
             local_root: String::new(),
+            local_root_override: String::new(),
             keep_local: 3,
             keep_cloud: 3,
             deep_verify: false,
@@ -59,7 +66,20 @@ impl Default for Settings {
 fn settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    Ok(base.join("settings.json"))
+    let current = base.join("settings.json");
+    if !current.exists() {
+        // 从旧 identifier / 旧产品名迁移配置，避免老用户升级后"设置丢失"
+        if let Some(parent) = base.parent() {
+            for legacy in ["com.zh.synccenter", "WorkBuddySyncCenter"] {
+                let old = parent.join(legacy).join("settings.json");
+                if old.exists() {
+                    let _ = std::fs::copy(&old, &current);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(current)
 }
 
 #[tauri::command]
@@ -91,6 +111,48 @@ fn validate_cloud_dir(path: String) -> Result<serde_json::Value, String> {
         "hasState": has_state,
         "valid": exists && (has_sync_script || has_state)
     }))
+}
+
+/// 首次启动探测：判断本机是全新机 / 历史用户 / 已配置，并检测 WorkBuddy 数据格式兼容性。
+/// 探测只读，不修改任何文件；不要求已设置云端目录。
+#[tauri::command]
+fn probe_machine(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let script = bridge_path(&app);
+    if !script.exists() {
+        return Err(format!("找不到内置桥接脚本: {}", script.display()));
+    }
+    let embedded = embedded_path(&app);
+    let mut args: Vec<String> = vec![
+        "-NoProfile".into(), "-NonInteractive".into(),
+        "-ExecutionPolicy".into(), "Bypass".into(),
+        "-File".into(), clean_path(&script),
+        "-Action".into(), "probe".into(),
+        "-EmbeddedDir".into(), clean_path(&embedded),
+    ];
+    // 已配置用户：带上目录，探测其格式；新机：留空让脚本自行扫描常见位置
+    let settings = get_settings(app.clone()).unwrap_or_default();
+    if !settings.cloud_dir.is_empty() {
+        args.push("-CloudDir".into());
+        args.push(settings.cloud_dir.clone());
+    }
+    let user_data = app.path().app_data_dir().unwrap_or_default();
+    args.push("-UserDataDir".into());
+    args.push(clean_path(&user_data));
+
+    let out = Command::new("powershell.exe")
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("@@RESULT@@") {
+            return serde_json::from_str::<serde_json::Value>(rest).map_err(|e| e.to_string());
+        }
+    }
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -172,7 +234,13 @@ async fn run_action(
         settings.cloud_dir.clone(),
         "-EmbeddedDir".into(),
         clean_path(&embedded),
+        "-UserDataDir".into(),
+        clean_path(&app.path().app_data_dir().unwrap_or_default()),
     ];
+    if !settings.sync_root.is_empty() {
+        args.push("-RootDir".into());
+        args.push(settings.sync_root.clone());
+    }
     if deep {
         args.push("-Deep".into());
     }
@@ -311,7 +379,8 @@ pub fn run() {
             run_action,
             get_settings,
             save_settings,
-            validate_cloud_dir
+            validate_cloud_dir,
+            probe_machine
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

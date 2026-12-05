@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { t, getLang, applyLang } from "./lang";
+import type { Lang } from "./i18n";
 
 /* ------------------------------ 类型定义 ------------------------------ */
 type NavKey =
@@ -210,11 +212,15 @@ const NAV_ITEMS: { key: NavKey; label: string; group: string }[] = [
   { key: "settings", label: "设置", group: "tools" },
 ];
 
+// 英文模式显示译文；中文模式显示原文。字典未命中的条目回退中文。
+const L = (s: string) => t(s);
+
 /* ------------------------------ 主组件 ------------------------------ */
 export default function App() {
   const [active, setActive] = useState<NavKey>("dashboard");
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [lang, setLang] = useState<Lang>(getLang());
   const [busy, setBusy] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -230,7 +236,7 @@ export default function App() {
         setVerdict(v);
         setStatusReady(true);
         // 窗口标题同步显示当前同步结论
-        if (typeof document !== "undefined" && v.headline) document.title = "WorkBuddy 同步中心 - " + v.headline;
+        if (typeof document !== "undefined" && v.headline) document.title = L("WorkBuddy 同步中心 - ") + v.headline;
       }
     } catch (e: any) {
       setToast({ kind: "err", text: "状态读取失败: " + String(e?.message || e) });
@@ -321,8 +327,8 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">⇅</div>
           <div className="brand-text">
-            <strong>WorkBuddy</strong>
-            <span>同步中心</span>
+            <strong>WB</strong>
+            <span>{L("同步中心")}</span>
           </div>
         </div>
         <nav className="nav">
@@ -337,9 +343,12 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <button className="theme-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? "☀ 浅色" : "☾ 深色"}
+            {theme === "dark" ? "☀ Light" : "☾ Dark"}
           </button>
-          <span className="version">v1.0.0</span>
+          <button className="theme-btn" onClick={() => { const next: Lang = lang === "zh" ? "en" : "zh"; applyLang(next); setLang(next); }}>
+            {lang === "zh" ? "EN" : "中文"}
+          </button>
+          <span className="version">v1.1.0</span>
         </div>
       </aside>
 
@@ -348,14 +357,14 @@ export default function App() {
           <div className="topbar-title">
             <span className="dot" data-level={level} />
             <strong>{NAV_ITEMS.find((n) => n.key === active)?.label}</strong>
-            <span className="host">本机</span>
+            <span className="host">{L("本机")}</span>
           </div>
           <div className="topbar-right">
             <span className={`badge ${!statusReady ? "warn" : pc > 0 ? "warn" : "ok"}`}>
-              {!statusReady ? "状态检测中…" : pc > 0 ? `WorkBuddy 运行中 (${pc})` : "WorkBuddy 已关闭"}
+              {!statusReady ? L("状态检测中…") : pc > 0 ? t("WorkBuddy 运行中 ({n})", { n: pc }) : L("WorkBuddy 已关闭")}
             </span>
             <button className="btn ghost" onClick={() => doAction("closewb")} disabled={busy}>
-              一键关闭 WorkBuddy
+              {L("一键关闭 WorkBuddy")}
             </button>
           </div>
         </header>
@@ -373,7 +382,7 @@ export default function App() {
         </div>
 
         <footer className="statusbar">
-          <span>{toast ? toast.text : "就绪 · 状态已裁决"}</span>
+          <span>{toast ? toast.text : L("就绪 · 状态已裁决")}</span>
           <span className="status-right">{verdict?.snapshot?.cloud ?? "—"}</span>
         </footer>
       </main>
@@ -387,7 +396,7 @@ function NavButton({ item, active, onClick }: { item: any; active: boolean; onCl
   return (
     <button className={`nav-item ${active ? "active" : ""}`} onClick={onClick}>
       <span className="nav-icon">{ICONS[item.key as NavKey]}</span>
-      <span>{item.label}</span>
+      <span>{L(item.label)}</span>
     </button>
   );
 }
@@ -450,7 +459,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
       <div className={`verdict ${level}`}>
         <div className="verdict-icon">{level === "ok" ? "✓" : level === "warn" ? "!" : "✕"}</div>
         <div className="verdict-body">
-          <h2>{v?.headline ?? "正在检测本机与云端状态…"}</h2>
+          <h2>{v?.headline ?? L("正在检测本机与云端状态…")}</h2>
           <p>{v?.detail ?? "首次读取约需 3 秒，请稍候"}</p>
           {!!v?.blockers?.length && (
             <ul className="blockers">
@@ -458,10 +467,10 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
             </ul>
           )}
         </div>
-        <button className="btn ghost small" onClick={onRefresh}>刷新状态</button>
+        <button className="btn ghost small" onClick={onRefresh}>{L("刷新状态")}</button>
       </div>
 
-      <div className="section-title">设备信息</div>
+      <div className="section-title">{L("设备信息")}</div>
       <div className="info-grid">
         <InfoCard label="设备名称" value={v?.snapshot?.machine || (typeof location !== "undefined" ? location.hostname : "本机")} hint="本机" />
         <InfoCard label="云端快照" value={v?.snapshot?.cloud || "—"} hint={v?.snapshot?.machine || ""} />
@@ -471,7 +480,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
 
       <div className="mid-row">
         <div className="panel">
-          <div className="section-title">资源监控</div>
+          <div className="section-title">{L("资源监控")}</div>
           <div className="gauges">
             <Gauge label="本机对话" value={v?.machines?.[0]?.count ?? 0} unit="条" pct={Math.min(100, (v?.machines?.[0]?.count ?? 0) / 3)} />
             <Gauge label="本机备份" value={3} unit="份" pct={30} />
@@ -481,7 +490,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
           <div className="path-row"><span>云端项目</span><code>{v?.cloudShow || "—"}</code></div>
         </div>
         <div className="panel">
-          <div className="section-title">各设备操作记录</div>
+          <div className="section-title">{L("各设备操作记录")}</div>
           <div className="machine-list">
             {(v?.machines ?? []).map((m, i) => (
               <div className="machine-row" key={i}>
@@ -491,12 +500,12 @@ function Dashboard({ v, doAction, onRefresh, busy, progress }: {
                 <span className="muted right">{m.last ?? "—"}</span>
               </div>
             ))}
-            {!v?.machines?.length && <div className="empty">暂无记录</div>}
+            {!v?.machines?.length && <div className="empty">{L("暂无记录")}</div>}
           </div>
         </div>
       </div>
 
-      <div className="section-title">同步操作</div>
+      <div className="section-title">{L("同步操作")}</div>
       <div className="action-grid">
         <ActionCard
           title="拉取 PULL" desc={pullReason} tone={cloudAhead ? "rec" : "dim"}
@@ -576,25 +585,25 @@ function VerifyView({ doAction }: { doAction: any }) {
   return (
     <div className="view">
       <div className="view-head">
-        <div><h2>对话校验</h2><p>对比本地与云端 jsonl 行数，找出缺失或被回滚的对话</p></div>
+        <div><h2>{L("对话校验")}</h2><p>{L("对比本地与云端 jsonl 行数，找出缺失或被回滚的对话")}</p></div>
         <div className="row">
-          <button className="btn" onClick={() => run(false)}>快速校验</button>
-          <button className="btn primary" onClick={() => run(true)}>深度校验</button>
+          <button className="btn" onClick={() => run(false)}>{L("快速校验")}</button>
+          <button className="btn primary" onClick={() => run(true)}>{L("深度校验")}</button>
         </div>
       </div>
       {ran ? (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>对话</th><th>本地</th><th>云端</th><th>判定</th><th>说明</th></tr></thead>
+            <thead><tr><th>{L("对话")}</th><th>{L("本地")}</th><th>{L("云端")}</th><th>{L("判定")}</th><th>{L("说明")}</th></tr></thead>
             <tbody>
               {items.map((it, i) => (
                 <tr key={i}><td className="path">{it.RelPath || it.relPath}</td><td>{it.Local ?? it.local}</td><td>{it.Cloud ?? it.cloud}</td><td><span className={`tag ${it.Category || it.category}`}>{it.Category || it.category}</span></td><td>{it.Detail || it.detail}</td></tr>
               ))}
-              {!items.length && <tr><td colSpan={5} className="empty">未发现差异</td></tr>}
+              {!items.length && <tr><td colSpan={5} className="empty">{L("未发现差异")}</td></tr>}
             </tbody>
           </table>
         </div>
-      ) : <div className="placeholder">点击上方按钮开始校验</div>}
+      ) : <div className="placeholder">{L("点击上方按钮开始校验")}</div>}
     </div>
   );
 }
@@ -606,8 +615,8 @@ function SyncView({ doAction, busy, logs, v, progress }: {
   return (
     <div className="view">
       <div className="view-head">
-        <div><h2>同步操作</h2><p>所有操作均有自动备份，执行前请确认 WorkBuddy 已完全退出</p></div>
-        <button className="btn ghost small" onClick={() => doAction("restoresessions")}>恢复会话记录</button>
+        <div><h2>{L("同步操作")}</h2><p>{L("所有操作均有自动备份，执行前请确认 WorkBuddy 已完全退出")}</p></div>
+        <button className="btn ghost small" onClick={() => doAction("restoresessions")}>{L("恢复会话记录")}</button>
       </div>
       <div className="action-grid compact">
         <ActionCard title="拉取 PULL" desc="用云端快照更新本机" tone="dim" active={busy && progress?.action === "pull"} progress={progressPercent(progress, "pull")} onClick={() => doAction("pull")} />
@@ -689,26 +698,26 @@ function AuditView() {
   return (
     <div className="view">
       <div className="view-head">
-        <div><h2>操作记录</h2><p>汇总所有设备的操作历史（按机器分文件，避免 OneDrive 冲突）</p></div>
+        <div><h2>{L("操作记录")}</h2><p>{L("汇总所有设备的操作历史（按机器分文件，避免 OneDrive 冲突）")}</p></div>
         <div className="row">
           <select value={machine} onChange={(e) => setMachine(e.target.value)}>
-            <option value="">全部设备</option>
+            <option value="">{L("全部设备")}</option>
             {machines.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
           <select value={act} onChange={(e) => setAct(e.target.value)}>
-            <option value="">全部动作</option>
+            <option value="">{L("全部动作")}</option>
             {actions.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
-          <input className="filter-input" value={kw} onChange={(e) => setKw(e.target.value)} placeholder="搜索摘要" />
-          <button className="btn ghost small" onClick={exportCsv}>导出 CSV</button>
-          <button className="btn ghost small" onClick={reload}>刷新</button>
+          <input className="filter-input" value={kw} onChange={(e) => setKw(e.target.value)} placeholder={L("搜索摘要")} />
+          <button className="btn ghost small" onClick={exportCsv}>{L("导出 CSV")}</button>
+          <button className="btn ghost small" onClick={reload}>{L("刷新")}</button>
         </div>
       </div>
       <QueryState loading={loading} error={error} />
       {!loading && !error && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>时间</th><th>设备</th><th>动作</th><th>结果</th><th>耗时</th><th>快照</th><th>摘要</th></tr></thead>
+            <thead><tr><th>{L("时间")}</th><th>{L("设备")}</th><th>{L("动作")}</th><th>{L("结果")}</th><th>{L("耗时")}</th><th>{L("快照")}</th><th>{L("摘要")}</th></tr></thead>
             <tbody>
               {filtered.map((i, n) => (
                 <tr key={n}>
@@ -721,7 +730,7 @@ function AuditView() {
                   <td>{i.Summary ?? i.summary}</td>
                 </tr>
               ))}
-              {!filtered.length && <tr><td colSpan={7} className="empty">暂无记录</td></tr>}
+              {!filtered.length && <tr><td colSpan={7} className="empty">{L("暂无记录")}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -747,20 +756,20 @@ function BackupView({ doAction }: { doAction: any }) {
   return (
     <div className="view">
       <div className="view-head">
-        <div><h2>备份管理</h2><p>本机保留最近 {keepLocal} 份、云端保留最近 {keepCloud} 份；pinned 的备份永不清理</p></div>
+        <div><h2>{L("备份管理")}</h2><p>{t("本机保留最近 {a} 份、云端保留最近 {b} 份；pinned 的备份永不清理", {a: keepLocal, b: keepCloud})}</p></div>
         <div className="row">
-          <button className="btn ghost" onClick={() => runCleanup(false)}>预览清理</button>
-          <button className="btn danger" onClick={() => runCleanup(true)}>执行清理</button>
+          <button className="btn ghost" onClick={() => runCleanup(false)}>{L("预览清理")}</button>
+          <button className="btn danger" onClick={() => runCleanup(true)}>{L("执行清理")}</button>
           <button className="btn ghost small" onClick={reload}>刷新</button>
         </div>
       </div>
       <QueryState loading={loading} error={error} />
       {!loading && !error && (
         <>
-          <div className="section-title">现有备份</div>
+          <div className="section-title">{L("现有备份")}</div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>位置</th><th>名称</th><th>时间</th><th>大小</th><th>文件数</th><th>标记</th></tr></thead>
+              <thead><tr><th>{L("位置")}</th><th>{L("名称")}</th><th>{L("时间")}</th><th>{L("大小")}</th><th>{L("文件数")}</th><th>{L("标记")}</th></tr></thead>
               <tbody>
                 {backups.map((b, i) => (
                   <tr key={i}>
@@ -772,11 +781,11 @@ function BackupView({ doAction }: { doAction: any }) {
                     <td>{b.Pinned || b.pinned ? <span className="tag ok">pinned</span> : "—"}</td>
                   </tr>
                 ))}
-                {!backups.length && <tr><td colSpan={6} className="empty">暂无备份</td></tr>}
+                {!backups.length && <tr><td colSpan={6} className="empty">{L("暂无备份")}</td></tr>}
               </tbody>
             </table>
           </div>
-          <div className="section-title">清理计划</div>
+          <div className="section-title">{L("清理计划")}</div>
           <div className="plan-grid">
             {(preview ?? plan).map((p, i) => (
               <div className="plan-card" key={i}>
@@ -785,7 +794,7 @@ function BackupView({ doAction }: { doAction: any }) {
                 <span className="warn-text">待清理 {p.Delete ?? p.delete} 份 · 可释放 {p.FreeText ?? p.freeText}</span>
               </div>
             ))}
-            {!(preview ?? plan).length && <div className="placeholder">当前无需清理的备份</div>}
+            {!(preview ?? plan).length && <div className="placeholder">{L("当前无需清理的备份")}</div>}
           </div>
         </>
       )}
@@ -810,8 +819,8 @@ function RunbookView({ doAction }: { doAction: any }) {
   return (
     <div className="view">
       <div className="view-head">
-        <div><h2>问题处置</h2><p>内置历史遇到的全部问题与标准处置步骤（读取自 rules.json）</p></div>
-        <input className="filter-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索问题" />
+        <div><h2>{L("问题处置")}</h2><p>{L("内置历史遇到的全部问题与标准处置步骤（读取自 rules.json）")}</p></div>
+        <input className="filter-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={L("搜索问题")} />
       </div>
       <QueryState loading={loading} error={error} />
       {!loading && !error && (
@@ -823,24 +832,24 @@ function RunbookView({ doAction }: { doAction: any }) {
             return (
               <div className={`rule-card ${open ? "open" : ""}`} key={id}>
                 <button className="rule-head" onClick={() => setOpenId(open ? null : id)}>
-                  <span className={`tag ${r.severity === "error" ? "error" : "warn"}`}>{r.severity === "error" ? "错误" : "提醒"}</span>
+                  <span className={`tag ${r.severity === "error" ? "error" : "warn"}`}>{r.severity === "error" ? L("错误") : L("提醒")}</span>
                   <strong>{r.title ?? id}</strong>
                   <span className="rule-arrow">{open ? "▾" : "▸"}</span>
                 </button>
                 {open && (
                   <div className="rule-body">
-                    {r.cause && <p><b>原因：</b>{r.cause}</p>}
-                    {r.hint && <p><b>建议：</b>{r.hint}</p>}
+                    {r.cause && <p><b>{L("原因：")}</b>{r.cause}</p>}
+                    {r.hint && <p><b>{L("建议：")}</b>{r.hint}</p>}
                     {!!(r.steps ?? []).length && (
                       <ol>{r.steps.map((s: string, n: number) => <li key={n}>{s}</li>)}</ol>
                     )}
-                    {runnable(a) && <button className="btn primary small" onClick={() => run(r)}>执行对应操作</button>}
+                    {runnable(a) && <button className="btn primary small" onClick={() => run(r)}>{L("执行对应操作")}</button>}
                   </div>
                 )}
               </div>
             );
           })}
-          {!filtered.length && <div className="placeholder">没有匹配的问题</div>}
+          {!filtered.length && <div className="placeholder">{L("没有匹配的问题")}</div>}
         </div>
       )}
     </div>
@@ -853,7 +862,7 @@ function HelpView() {
   const sections: any[] = data?.Sections ?? data?.sections ?? [];
   return (
     <div className="view">
-      <div className="view-head"><div><h2>使用说明</h2><p>换机流程、标准操作顺序、常见问题（读取自 help.json）</p></div></div>
+      <div className="view-head"><div><h2>{L("使用说明")}</h2><p>{L("换机流程、标准操作顺序、常见问题（读取自 help.json）")}</p></div></div>
       <QueryState loading={loading} error={error} />
       {!loading && !error && (
         <div className="help-list">
@@ -866,7 +875,7 @@ function HelpView() {
               )}
             </div>
           ))}
-          {!sections.length && <div className="placeholder">暂无说明内容</div>}
+          {!sections.length && <div className="placeholder">{L("暂无说明内容")}</div>}
         </div>
       )}
     </div>
@@ -897,6 +906,11 @@ function SettingsView() {
           autoRefreshSeconds: Number(form.AutoRefresh),
         },
       });
+      // 同步根目录属于本机设置，写入 settings.json（桥接环境变量据此注入）
+      if (r.ok && isTauri && form.SyncRoot !== undefined) {
+        const cur = await invoke<any>("get_settings");
+        await invoke("save_settings", { settings: { ...cur, sync_root: String(form.SyncRoot || "") } });
+      }
       setMsg(r.ok ? "✓ 已保存" : `保存失败：${r.error}`);
       if (r.ok) await reload();
     } catch (e: any) {
@@ -918,48 +932,54 @@ function SettingsView() {
   };
   return (
     <div className="view">
-      <div className="view-head"><div><h2>设置</h2><p>同步行为的全局配置（保存在本机，不上传云端）</p></div></div>
+      <div className="view-head"><div><h2>{L("设置")}</h2><p>{L("同步行为的全局配置（保存在本机，不上传云端）")}</p></div></div>
       <QueryState loading={loading} error={error} />
       {!loading && !error && form && (
         <div className="settings-card">
           <div className="setting-row">
-            <div><strong>云端同步目录</strong><span>所有设备必须指向同一目录</span></div>
+            <div><strong>{L("云端同步目录")}</strong><span>{L("所有设备必须指向同一目录")}</span></div>
             <div className="row">
               <code>{form.CloudDir ?? form.cloudDir ?? "—"}</code>
-              <button className="btn ghost small" onClick={pickCloud}>重新选择…</button>
+              <button className="btn ghost small" onClick={pickCloud}>{L("重新选择…")}</button>
             </div>
           </div>
           <div className="setting-row">
-            <div><strong>本机备份保留份数</strong><span>超出份数的备份在清理时优先删除，pinned 不受影响</span></div>
+            <div><strong>同步根目录</strong><span>OneDrive 根目录；留空时按旧逻辑推导（兼容老配置）</span></div>
+            <div className="row">
+              <input type="text" value={form.SyncRoot ?? ""} onChange={(e) => set("SyncRoot", e.target.value)} placeholder="例如 D:/OneDrive" style={{width:180}} />
+            </div>
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("本机备份保留份数")}</strong><span>{L("超出份数的备份在清理时优先删除，pinned 不受影响")}</span></div>
             <input type="number" min="1" max="50" value={form.KeepLocal ?? form.keepLocal ?? 3} onChange={(e) => set("KeepLocal", e.target.value)} />
           </div>
           <div className="setting-row">
-            <div><strong>云端备份保留份数</strong><span>同上，针对云端备份目录</span></div>
+            <div><strong>{L("云端备份保留份数")}</strong><span>{L("同上，针对云端备份目录")}</span></div>
             <input type="number" min="1" max="50" value={form.KeepCloud ?? form.keepCloud ?? 3} onChange={(e) => set("KeepCloud", e.target.value)} />
           </div>
           <div className="setting-row">
-            <div><strong>默认深度校验</strong><span>校验时逐行验证对话前缀，更准但更慢</span></div>
+            <div><strong>{L("默认深度校验")}</strong><span>{L("校验时逐行验证对话前缀，更准但更慢")}</span></div>
             <input type="checkbox" checked={!!form.DeepVerifyDefault} onChange={(e) => set("DeepVerifyDefault", e.target.checked)} />
           </div>
           <div className="setting-row">
-            <div><strong>写操作前二次确认</strong><span>拉取/推送/合并前再确认一次</span></div>
+            <div><strong>{L("写操作前二次确认")}</strong><span>{L("拉取/推送/合并前再确认一次")}</span></div>
             <input type="checkbox" checked={!!form.ConfirmBeforeWrite} onChange={(e) => set("ConfirmBeforeWrite", e.target.checked)} />
           </div>
           <div className="setting-row">
-            <div><strong>包含设置文件</strong><span>同步时带上 WorkBuddy 设置</span></div>
+            <div><strong>{L("包含设置文件")}</strong><span>{L("同步时带上 WorkBuddy 设置")}</span></div>
             <input type="checkbox" checked={!!form.IncludeSettings} onChange={(e) => set("IncludeSettings", e.target.checked)} />
           </div>
           <div className="setting-row">
-            <div><strong>包含缓存</strong><span>同步时带上缓存目录（通常不需要）</span></div>
+            <div><strong>{L("包含缓存")}</strong><span>{L("同步时带上缓存目录（通常不需要）")}</span></div>
             <input type="checkbox" checked={!!form.IncludeCache} onChange={(e) => set("IncludeCache", e.target.checked)} />
           </div>
           <div className="setting-row">
-            <div><strong>状态自动刷新间隔</strong><span>0 表示不自动刷新</span></div>
+            <div><strong>{L("状态自动刷新间隔")}</strong><span>{L("0 表示不自动刷新")}</span></div>
             <input type="number" min="0" max="3600" value={form.AutoRefresh ?? 0} onChange={(e) => set("AutoRefresh", e.target.value)} />
           </div>
           <div className="setting-foot">
             <span className={msg.startsWith("✓") ? "ok-text" : "warn-text"}>{msg}</span>
-            <button className="btn primary" onClick={save} disabled={saving}>{saving ? "保存中…" : "保存设置"}</button>
+            <button className="btn primary" onClick={save} disabled={saving}>{saving ? L("保存中…") : L("保存设置")}</button>
           </div>
         </div>
       )}
@@ -968,78 +988,166 @@ function SettingsView() {
 }
 
 /* ------------------------------ 首次启动向导 ------------------------------ */
+interface ProbeResult {
+  state: "fresh" | "historical" | "configured";
+  configured: boolean;
+  hasHistory: boolean;
+  historySignals: string[];
+  recommendedCloudDir: string;
+  cloudCandidates: any[];
+  localRoot: string;
+  localFormat: { version: string; compatible: string; detail: string; jsonlCount: number };
+  machineName: string;
+  checkedAt: string;
+}
+
 function SetupWizard({ onDone }: { onDone: () => void }) {
+  const [probe, setProbe] = useState<ProbeResult | null>(null);
+  const [probing, setProbing] = useState(true);
   const [dir, setDir] = useState("");
   const [check, setCheck] = useState<any>(null);
   const [saving, setSaving] = useState(false);
+  const [initializing, setInitializing] = useState(false);
+  const [err, setErr] = useState("");
+  const [mode, setMode] = useState<"join" | "init">("join");
+
+  useEffect(() => {
+    let cancelled = false;
+    const finish = (p: ProbeResult | null) => { if (!cancelled) { setProbe(p); setProbing(false); } };
+    const timer = setTimeout(() => finish(null), 8000);
+    if (!isTauri) { clearTimeout(timer); finish(null); return; }
+    invoke<ProbeResult>("probe_machine").then((p) => {
+      clearTimeout(timer);
+      finish(p);
+      if (p.recommendedCloudDir) setDir(p.recommendedCloudDir);
+      if (p.state === "historical") setMode("join");
+      if (p.state === "fresh") setMode("init");
+    }).catch(() => { clearTimeout(timer); finish(null); });
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, []);
 
   const pick = async () => {
-    if (!isTauri) { setDir("D://OneDrive//WorkBuddy-Config"); return; }
-    const selected = await open({ directory: true, multiple: false, title: "选择云端同步目录" });
+    if (!isTauri) { setDir(getLang() === "en" ? "D:/OneDrive/WorkBuddy-Config" : "D:/OneDrive/WorkBuddy-Config"); return; }
+    const selected = await open({ directory: true, multiple: false, title: L("选择云端同步目录") });
     if (typeof selected === "string") {
       setDir(selected);
-      const v = await invoke<any>("validate_cloud_dir", { path: selected });
-      setCheck(v);
+      if (isTauri) setCheck(await invoke<any>("validate_cloud_dir", { path: selected }));
     }
+  };
+
+  const doInit = async () => {
+    setInitializing(true);
+    try {
+      const r = await runAction("init-machine", { extra: { JoinOnly: mode === "join" } });
+      if (!r.ok) setErr(r.error || L("初始化失败"));
+      else if (r.logs.some((l) => l.includes("[FAIL]"))) setErr(L("初始化失败"));
+    } catch (e: any) { setErr(String(e?.message || e)); }
+    finally { setInitializing(false); }
   };
 
   const save = async () => {
     if (!dir.trim()) return;
     setSaving(true);
+    setErr("");
     try {
       if (isTauri) {
+        const s = await invoke<any>("get_settings");
         await invoke("save_settings", {
           settings: {
+            ...s,
             cloud_dir: dir.trim(),
+            sync_root: probe?.recommendedCloudDir ? probe.recommendedCloudDir.replace(/[\\/]WorkBuddy-Config$/i, "") : (s.sync_root || ""),
             local_root: "",
-            keep_local: 3,
-            keep_cloud: 3,
-            deep_verify: false,
           },
         });
       }
+      if (doInitOnSave) await doInit();
       onDone();
     } catch (e: any) {
-      setToastErr(String(e?.message || e));
-    } finally {
-      setSaving(false);
-    }
+      setErr(String(e?.message || e));
+    } finally { setSaving(false); }
   };
+  const [doInitOnSave, setDoInitOnSave] = useState(false);
 
-  const [err, setToastErr] = useState("");
+  const stateKey = probe?.state ?? "fresh";
+  const fmt = probe?.localFormat;
+  const stateLabel = stateKey === "historical" ? L("历史用户") : stateKey === "configured" ? L("已配置") : L("全新电脑");
+  const stateHint = stateKey === "historical"
+    ? L("检测到本机或云端已有同步数据，接入后不会覆盖任何内容。")
+    : stateKey === "configured"
+      ? L("本机已配置同步目录，可直接进入主界面。")
+      : L("本机未发现 WorkBuddy 数据，将引导你完成初始化。");
 
   return (
     <div className="setup">
       <div className="setup-card">
         <div className="setup-mark">⇅</div>
-        <h1>欢迎使用 WorkBuddy 同步中心</h1>
-        <p className="setup-sub">首次使用需要指定云端同步目录。这个目录存放快照、会话正文和备份，通常位于 OneDrive 下的 WorkBuddy-Config。</p>
+        <h1>{L("欢迎使用 WB Sync Center")}</h1>
+        <p className="setup-sub">{L("首次使用需要指定云端同步目录。这个目录存放快照、会话正文和备份，通常位于 OneDrive 下的 WorkBuddy-Config。")}</p>
 
         <div className="setup-step">
           <div className="step-num">1</div>
           <div className="step-body">
-            <strong>选择云端同步目录</strong>
-            <span>所有电脑必须指向同一个 OneDrive 目录</span>
+            <strong>{L("正在检测本机环境…")}</strong>
+            {probing ? <span>{L("检测云端与本机…")}</span> : probe ? (
+              <>
+                <div className={`dir-check ${probe.hasHistory ? "ok" : "warn"}`}>
+                  <strong>{stateLabel}</strong> · {stateHint}
+                </div>
+                {!!probe.historySignals.length && (
+                  <div className="probe-signals">
+                    <b>{L("识别依据")}：</b>{probe.historySignals.join("；")}
+                  </div>
+                )}
+                {fmt && (
+                  <div className="probe-signals">
+                    <b>{L("数据格式")}：</b>{fmt.compatible === "known" ? L("已知格式 v1") : L("未识别")}
+                    {fmt.detail ? " · " + fmt.detail : ""}
+                  </div>
+                )}
+              </>
+            ) : <span>{L("检测完成")}</span>}
+          </div>
+        </div>
+
+        <div className="setup-step">
+          <div className="step-num">2</div>
+          <div className="step-body">
+            <strong>{L("选择云端同步目录")}</strong>
+            <span>{L("所有电脑必须指向同一个 OneDrive 目录")}</span>
             <div className="dir-row">
-              <input value={dir} onChange={(e) => setDir(e.target.value)} placeholder="例如 D:/OneDrive/WorkBuddy-Config" />
-              <button className="btn" onClick={pick}>浏览…</button>
+              <input value={dir} onChange={(e) => setDir(e.target.value)} placeholder={L("例如 D:/OneDrive/WorkBuddy-Config")} />
+              <button className="btn" onClick={pick}>{L("浏览…")}</button>
             </div>
             {check && (
               <div className={`dir-check ${check.valid ? "ok" : "warn"}`}>
-                {check.valid ? "✓ 识别到有效的同步目录" : "⚠ 该目录未找到 workbuddy-sync.ps1 或 sync-state.json，请确认选对"}
+                {check.valid ? L("✓ 识别到有效的同步目录") : L("⚠ 该目录未找到 workbuddy-sync.ps1 或 sync-state.json，请确认选对")}
               </div>
             )}
           </div>
         </div>
 
+        {probe?.hasHistory && (
+          <div className="setup-note">
+            {L("这是一台历史设备，初始化时请选择「接入已有同步」，避免覆盖云端数据。")}
+          </div>
+        )}
+        {probe && !probe.hasHistory && (
+          <div className="setup-note">
+            <label className="inline-check">
+              <input type="checkbox" checked={doInitOnSave} onChange={(e) => setDoInitOnSave(e.target.checked)} />
+              {L("新机初始化")}（{L("接入已有同步")} / {L("初始化")}）
+            </label>
+          </div>
+        )}
         <div className="setup-note">
-          程序和安装位置由你决定；同步数据只写到你选的这个目录。配置保存在本机，不上传云端。
+          {L("程序和安装位置由你决定；同步数据只写到你选的这个目录。配置保存在本机，不上传云端。")}
         </div>
 
         {err && <div className="dir-check warn">{err}</div>}
 
-        <button className="btn primary big" onClick={save} disabled={!dir.trim() || saving}>
-          {saving ? "保存中…" : "完成设置，进入同步中心"}
+        <button className="btn primary big" onClick={save} disabled={!dir.trim() || saving || initializing}>
+          {saving || initializing ? L("保存中…") : L("完成设置，进入同步中心")}
         </button>
       </div>
     </div>

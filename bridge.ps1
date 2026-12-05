@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
     bridge.ps1 — Tauri 同步中心的 PowerShell 桥接层（内置版）
-    所有 PowerShell 内核模块随程序一起安装，不再依赖 D:\OneDrive 硬编码。
+    所有 PowerShell 内核模块随程序一起安装，不再依赖任何硬编码的云端目录。
     云端同步目录由用户在首次启动向导指定，经环境变量 WB_CLOUD_DIR 传入。
 
     Tauri 通过 -Action 调用，结果以 @@RESULT@@ 前缀的单行 JSON 输出到 stdout。
@@ -11,7 +11,9 @@ param(
     [switch]$Deep,
     [string]$ExtraJson = '{}',
     [string]$CloudDir = '',
-    [string]$EmbeddedDir = ''
+    [string]$EmbeddedDir = '',
+    [string]$UserDataDir = '',
+    [string]$RootDir = ''
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +26,10 @@ function Normalize-WBPath([string]$p) {
 }
 $EmbeddedDir = Normalize-WBPath $EmbeddedDir
 $CloudDir    = Normalize-WBPath $CloudDir
+$UserDataDir = Normalize-WBPath $UserDataDir
+$RootDir     = Normalize-WBPath $RootDir
+if ($UserDataDir) { $env:WB_USER_DATA_DIR = $UserDataDir }
+if ($RootDir)     { $env:WB_SYNC_ROOT     = $RootDir }
 
 # 内核目录：参数 > 环境变量 > 脚本同目录的 embedded（用 Path::Combine 避免 Join-Path 的 drive 坑）
 $LibDir = if ($EmbeddedDir) { [System.IO.Path]::Combine($EmbeddedDir, "lib") }
@@ -46,6 +52,7 @@ Import-Module (Join-Path $LibDir "core-verify.psm1")   -Force -DisableNameChecki
 Import-Module (Join-Path $LibDir "core-backup.psm1")   -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-audit.psm1")    -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-sync.psm1")     -Force -DisableNameChecking
+Import-Module (Join-Path $LibDir "core-probe.psm1")    -Force -DisableNameChecking
 
 # 把非 ASCII 字符转义成 \uXXXX，确保 stdout 是纯 ASCII，
 # 彻底规避 PowerShell 5.1 子进程 OEM 代码页（GBK）导致的中文乱码/JSON 截断。
@@ -99,6 +106,16 @@ try {
     $totalSteps = if ($Action -eq "merge") { 6 } else { 1 }
     Emit-WBProgress -step 0 -total $totalSteps -label "准备中…" -phase "start"
     switch ($Action) {
+        "probe" {
+            $r = Get-WBMachineProbe -CloudDir $CloudDir -UserDataDir $UserDataDir
+            Out-Result ([pscustomobject]@{
+                State=$r.State; Configured=$r.Configured; HasHistory=$r.HasHistory
+                HistorySignals=@($r.HistorySignals); RecommendedCloudDir=$r.RecommendedCloudDir
+                CloudCandidates=@($r.CloudCandidates); LocalRoot=$r.LocalRoot
+                LocalFormat=$r.LocalFormat; MachineName=$r.MachineName; UserName=$r.UserName
+                CheckedAt=$r.CheckedAt
+            })
+        }
         "status" {
             $v   = Get-WBStatusVerdict -Deep:$Deep
             $lp  = Get-WBLastPushInfo
@@ -170,6 +187,27 @@ try {
             $r = Invoke-WBCloseWorkBuddy -Log $script:Log
             Out-Result ([pscustomobject]@{ Ok=$r.Ok; Before=$r.Before; Graceful=$r.Graceful; Forced=$r.Forced; Remaining=$r.Remaining })
         }
+        "init-machine" {
+            # 新机一键初始化：调用内置 setup-workbuddy-sync.ps1（verify 或 setup）
+            $setup = Join-Path $EmbeddedDir "setup-workbuddy-sync.ps1"
+            if (-not (Test-Path $setup)) {
+                Out-Result (@{ ok=$false; error="内置初始化脚本不存在: $setup" })
+                return
+            }
+            $verifyOnly = [bool]$Extra.VerifyOnly
+            $joinOnly   = [bool]$Extra.JoinOnly
+            $actionName = if ($verifyOnly) { "verify" } else { "setup" }
+            $root = if ($RootDir) { $RootDir } else { $CloudDir }
+            & $script:Log "检查 WorkBuddy 身份目录与会话链接…"
+            $args = @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",$setup,"-Mode","all","-Action",$actionName)
+            if ($root) { $args += @("-SyncFolder", $root) }
+            if ($joinOnly) { $args += @("-JoinOnly") }
+            $raw = & powershell.exe @args 2>&1
+            $text = ($raw | Out-String)
+            foreach ($ln in ($text -split "`r?`n")) { & $script:Log $ln }
+            $fail = ($text -match '\[FAIL\]')
+            Out-Result (@{ Ok=(-not $fail); VerifyOnly=$verifyOnly; JoinOnly=$joinOnly; Output=$text })
+        }
         # ---- 以下为只读查询 / 配置，供各页面直接渲染 ----
         "audit" {
             $items = @(Get-WBAudit -Limit 500 | ForEach-Object {
@@ -212,6 +250,7 @@ try {
                 IncludeSettings=$cfg.IncludeSettings; IncludeCache=$cfg.IncludeCache
                 AutoRefresh=$cfg.AutoRefresh
                 CloudDir=$cfg.CloudConfigDir; LocalRoot=$cfg.LocalRoot
+                SyncRoot=$(if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { "" })
             })
         }
         "config-set" {
