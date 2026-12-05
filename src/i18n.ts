@@ -45,6 +45,9 @@ const DICT: Record<string, string> = {
   "自动修复数据库残留": "Auto-repair database residue",
   "启动时及同步操作后检查；发现可安全清理的残留时自动备份并改名，绝不删除数据":
     "Check on startup and after sync; if safe residue is found, back up and rename it automatically — never delete data",
+  "本次一键关闭的退出方式": "How this one-click close finished",
+  "优雅退出 · 等待 {n} 秒": "Clean exit · waited {n}s",
+  "超时强杀 · 等待 {n} 秒": "Force-killed after {n}s timeout",
   "一键关闭最长等待": "Max wait for one-click close",
   "秒；每秒检测一次，退出干净即结束，超时才强杀（3-30）":
     "seconds; checked every second, ends as soon as exit is clean, force-kill only on timeout (3-30)",

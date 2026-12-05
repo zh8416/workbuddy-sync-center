@@ -293,6 +293,8 @@ export default function App() {
   const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
   const [dbFix, setDbFix] = useState<DbFixResult | null>(null);
   const [autoFixDb, setAutoFixDb] = useState(false);
+  // 一键关闭的结果：让用户一眼看到是优雅退出还是超时强杀
+  const [closeResult, setCloseResult] = useState<{ clean: boolean; waited: number } | null>(null);
 
   // 主题：模块加载时读取选择并跟随系统；系统主题变化时自动更新实际主题
   useEffect(() => {
@@ -422,6 +424,11 @@ export default function App() {
           setDbFix(fr);
           // 修复后重检一次，让卡片刷新为修复后的真实状态
           void checkDbHealth({ quiet: true });
+        } else if (action === "closewb" && r.data) {
+          setCloseResult({
+            clean: !!(r.data.CleanExit ?? r.data.cleanExit),
+            waited: Number(r.data.WaitedSec ?? r.data.waitedSec ?? 0),
+          });
         }
         setToast({ kind: "ok", text: "操作完成" });
         await refresh();
@@ -495,6 +502,13 @@ export default function App() {
             <span className={`badge ${!statusReady ? "warn" : pc > 0 ? "warn" : "ok"}`}>
               {!statusReady ? L("状态检测中…") : pc > 0 ? t("WorkBuddy 运行中 ({n})", { n: pc }) : L("WorkBuddy 已关闭")}
             </span>
+            {!!closeResult && pc === 0 && (
+              <span className={`badge ${closeResult.clean ? "ok" : "warn"}`} title={L("本次一键关闭的退出方式")}>
+                {closeResult.clean
+                  ? t("优雅退出 · 等待 {n} 秒", { n: closeResult.waited })
+                  : t("超时强杀 · 等待 {n} 秒", { n: closeResult.waited })}
+              </span>
+            )}
             <button className="btn ghost" onClick={() => doAction("closewb")} disabled={busy}>
               {L("一键关闭 WorkBuddy")}
             </button>
