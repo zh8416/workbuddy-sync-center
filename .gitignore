@@ -1,0 +1,20 @@
+# 编译产物（体积大，不入库）
+node_modules/
+dist/
+src-tauri/target/
+
+# 本地用户配置（含用户选择的路径，不入库）
+*.local.json
+.env
+.env.*
+settings.json
+
+# 运行时数据
+audit/
+logs/
+
+# 系统文件
+Thumbs.db
+Desktop.ini
+*.log
+.DS_Store

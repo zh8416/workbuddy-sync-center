@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WorkBuddy 同步中心</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // 全局错误捕获：任何 JS 异常都直接显示在页面上，避免白屏无提示
+      (function () {
+        function show(msg) {
+          document.title = "启动错误 - WorkBuddy 同步中心";
+          var d = document.getElementById("__err");
+          if (!d) {
+            d = document.createElement("pre");
+            d.id = "__err";
+            d.style.cssText = "position:fixed;inset:0;margin:0;padding:24px;background:#1e293b;color:#fca5a5;font:13px/1.6 Consolas,monospace;white-space:pre-wrap;z-index:99999";
+            document.body.appendChild(d);
+          }
+          d.textContent += (d.textContent ? "\n\n" : "") + msg;
+        }
+        window.addEventListener("error", function (e) {
+          show("[JS 错误] " + (e.message || e.error) + " @ " + (e.filename || "") + ":" + (e.lineno || ""));
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          var r = e.reason;
+          show("[Promise 拒绝] " + (r && (r.message || r) || r));
+        });
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,292 @@
+{
+  "version": 2,
+  "_comment": "问题处置规则库。match 为关键字数组，全部命中（不区分大小写）才自动触发；为空表示仅供人工查阅。action 取值：pull/push/forcepush/merge/fixgroups/fixdir/opendir/backupdir/restoresessions/conflicts/none。新增问题只追加一项，无需改代码。",
+  "rules": [
+    {
+      "id": "wb-running",
+      "match": ["workbuddy is running"],
+      "title": "WorkBuddy 尚未完全退出",
+      "cause": "数据库只能在应用完全关闭时复制。右下角托盘图标常被遗漏。",
+      "hint": "完全退出 WorkBuddy（含托盘图标），再重试。",
+      "steps": [
+        "关闭 WorkBuddy 主窗口。",
+        "在任务栏右下角找到 WorkBuddy 图标，右键选择退出。",
+        "回到程序点「刷新」，确认运行环境显示进程 0。"
+      ],
+      "action": "none",
+      "severity": "error"
+    },
+    {
+      "id": "pull-refused-local-newer",
+      "match": ["pull refused", "more complete on this pc"],
+      "matchMode": "all",
+      "title": "本地对话比云端更新，拉取被防回滚拦截",
+      "cause": "这台机器在上次同步后又聊过。直接拉取会用云端旧版覆盖本机较新的对话，脚本主动阻止。数据没有丢。",
+      "hint": "先校验两端；若云端也有新内容，用智能双向合并。",
+      "steps": [
+        "到「对话校验」页点「深度校验」，看是否同时存在云端更新的对话。",
+        "只有本地更新：直接点「推送 PUSH」。",
+        "两端都有更新：点「智能双向合并」，它会各取更完整的一份并合并数据库。",
+        "完成后等 OneDrive 同步，再打开 WorkBuddy。"
+      ],
+      "action": "merge",
+      "severity": "warn"
+    },
+    {
+      "id": "push-refused-cloud-newer",
+      "match": ["push refused", "more complete in the cloud"],
+      "matchMode": "all",
+      "title": "云端对话比本地更新，推送被拦截",
+      "cause": "另一台机器推送过更新的对话，直接推送会把它覆盖。",
+      "hint": "先拉取云端内容，确认后再推送。",
+      "steps": [
+        "点「拉取 PULL」，把云端较新的对话取回本机。",
+        "打开 WorkBuddy 确认内容完整。",
+        "如本机也有新内容，再点「推送 PUSH」。"
+      ],
+      "action": "pull",
+      "severity": "warn"
+    },
+    {
+      "id": "conflict-last-push",
+      "match": ["conflict:", "cloud was last pushed by"],
+      "title": "云端快照由另一台机器推送",
+      "cause": "本机上次拉取之后，云端被别的设备更新过，快照编号对不上。",
+      "hint": "先判断哪台机器数据最新，再决定拉取还是推送。",
+      "steps": [
+        "看仪表盘「云端快照」里的推送设备与时间。",
+        "那份数据更新且本机没有：点「拉取 PULL」。",
+        "本机数据更新且确认要覆盖云端：点「强制推送」。",
+        "两端都有新内容：用「智能双向合并」。"
+      ],
+      "action": "none",
+      "severity": "warn"
+    },
+    {
+      "id": "never-pulled",
+      "match": ["never pulled"],
+      "title": "本机尚未执行过拉取",
+      "cause": "首次在新机器使用，还没有建立快照对应关系。",
+      "hint": "先执行一次拉取。新机器首次建议用管理员方式启动。",
+      "steps": [
+        "完全退出 WorkBuddy。",
+        "用 Start-SyncCenter-Admin.vbs 启动程序。",
+        "点「拉取 PULL」。"
+      ],
+      "action": "pull",
+      "severity": "info"
+    },
+    {
+      "id": "db-locked",
+      "match": ["database is locked", "database b is locked"],
+      "title": "数据库被占用",
+      "cause": "WorkBuddy 未完全退出，或上一个操作的事务尚未释放。",
+      "hint": "退出应用，等几秒后重试。",
+      "steps": [
+        "完全退出 WorkBuddy。",
+        "等待 5 秒，让数据库写日志落盘。",
+        "重新执行操作。"
+      ],
+      "action": "none",
+      "severity": "error"
+    },
+    {
+      "id": "no-cloud-snapshot",
+      "match": ["no cloud snapshot found"],
+      "title": "云端还没有快照",
+      "cause": "从未有机器推送过，或 OneDrive 尚未把云端目录同步下来。",
+      "hint": "在数据最新的机器上先推送，等 OneDrive 上传完成。",
+      "steps": [
+        "确认本机 OneDrive 已登录且目录存在。",
+        "在数据最新的那台机器上执行「推送 PUSH」。",
+        "等 OneDrive 显示上传完成，再到本机刷新。"
+      ],
+      "action": "none",
+      "severity": "error"
+    },
+    {
+      "id": "project-dir-mismatch",
+      "match": ["persisted:false", "historycwd", "probe-false"],
+      "title": "对话打不开：项目目录名与工作目录不一致",
+      "cause": "工作目录迁移或改名后，projects 下的目录仍按旧路径命名，应用按新路径找不到正文。",
+      "hint": "运行「修复项目目录」，把旧目录名改成与新工作目录一致。",
+      "steps": [
+        "完全退出 WorkBuddy。",
+        "到「问题处置」页点「修复项目目录」。",
+        "如果两台机器都有同名目录，程序会拒绝覆盖，需要先确认保留哪一份。",
+        "重新打开 WorkBuddy 验证对话能否打开。"
+      ],
+      "action": "fixdir",
+      "severity": "warn"
+    },
+    {
+      "id": "groups-missing",
+      "match": ["spaces.device_id", "group ownership"],
+      "title": "分组显示不全或归属错误",
+      "cause": "WorkBuddy 只列出 device_id 属于当前机器的分组。换机后需要重新认领。",
+      "hint": "运行「修复分组归属」，把分组认领到本机并清理重复项。",
+      "steps": [
+        "完全退出 WorkBuddy。",
+        "到「问题处置」页点「修复分组归属」。",
+        "重新打开 WorkBuddy，确认分组完整。"
+      ],
+      "action": "fixgroups",
+      "severity": "warn"
+    },
+    {
+      "id": "onedrive-placeholder",
+      "match": ["recall_on_data_access", "placeholder"],
+      "title": "OneDrive 文件是按需占位，尚未下载",
+      "cause": "云端文件只保留了索引，本地没有实体内容，读取会失败或得到空文件。",
+      "hint": "把同步目录设为「始终保留在此设备上」。",
+      "steps": [
+        "打开资源管理器，进入 D:\\OneDrive\\WorkBuddy-Config。",
+        "右键该文件夹，选择「始终保留在此设备上」。",
+        "等待下载完成，再刷新本程序。"
+      ],
+      "action": "opendir",
+      "severity": "warn"
+    },
+    {
+      "id": "admin-required",
+      "match": ["administrator rights"],
+      "title": "需要管理员权限",
+      "cause": "创建符号链接或目录联接需要管理员权限或开发者模式。",
+      "hint": "用管理员方式启动本程序。",
+      "steps": [
+        "关闭当前程序。",
+        "双击 Start-SyncCenter-Admin.vbs，在 UAC 提示中选「是」。"
+      ],
+      "action": "none",
+      "severity": "warn"
+    },
+    {
+      "id": "sessions-missing",
+      "match": [],
+      "title": "对话在列表里消失，但正文文件还在",
+      "cause": "数据库缺少对应的 session 行。常见于同步时数据库被整体覆盖，而正文是另一份。",
+      "hint": "用「恢复会话记录」从本地自动备份补回缺失的行。",
+      "steps": [
+        "完全退出 WorkBuddy。",
+        "到「问题处置」页点「恢复会话记录」，程序会从本地备份补回缺失行并推送。",
+        "若备份里也没有，改用「智能双向合并」，从云端数据库取并集。",
+        "重新打开 WorkBuddy，确认对话回到列表。"
+      ],
+      "action": "restoresessions",
+      "severity": "error"
+    },
+    {
+      "id": "content-rolled-back",
+      "match": [],
+      "title": "对话时间很新，但内容只到更早的一天",
+      "cause": "某次拉取用云端旧版覆盖了本机较新的正文，数据库时间却没退。这是历史版本脚本的已知缺陷。",
+      "hint": "从本地备份恢复正文，日常改用本程序的深度校验提前发现。",
+      "steps": [
+        "到「备份管理」找到出问题之前的快照。",
+        "点「打开所在目录」，把对应 jsonl 复制回 C:\\Users\\<用户名>\\.workbuddy\\projects\\对应目录。",
+        "或者用「智能双向合并」，它会保留行数更多的一份。",
+        "之后每次换机先跑「深度校验」，出现「本地更新」就说明有未推送内容。"
+      ],
+      "action": "backupdir",
+      "severity": "warn"
+    },
+    {
+      "id": "merge-after-forgot-push",
+      "match": [],
+      "title": "一台机器忘了推送，另一台已经推了",
+      "cause": "忘记推送的机器有独有对话，另一台也产生了新对话，普通拉取或推送都会丢一侧。",
+      "hint": "在忘记推送的那台机器上执行智能双向合并。",
+      "steps": [
+        "在忘记推送的那台机器上完全退出 WorkBuddy。",
+        "打开本程序，确认仪表盘提示「双向都有新内容」。",
+        "点「智能双向合并」。它会先备份、再各取更完整的一份、数据库取并集、最后推送。",
+        "完成后到另一台机器拉取即可。"
+      ],
+      "action": "merge",
+      "severity": "warn"
+    },
+    {
+      "id": "backup-too-large",
+      "match": [],
+      "title": "每次推送要上传一两百 MB，备份越占越多",
+      "cause": "某段对话特别大（几十 MB），且每次推送会备份将被覆盖的云端副本；保留份数过多也会累积。",
+      "hint": "调整保留份数并清理旧备份；超大对话建议结束旧会话另开新会话。",
+      "steps": [
+        "到「备份管理」，把本机与云端保留份数调小（例如各 3 份）。",
+        "点「预览清理」核对将删除项，再「执行清理」。",
+        "对特别大的旧对话，在 WorkBuddy 里结束该会话、另开新会话继续，避免单个文件持续膨胀。"
+      ],
+      "action": "cleanup",
+      "severity": "info"
+    },
+    {
+      "id": "skill-not-synced",
+      "match": [],
+      "title": "新建的技能在另一台机器上没有",
+      "cause": "技能目录只在推送时同步；删除技能不会自动传播到另一端。",
+      "hint": "在本机推送后，到另一台机器拉取。",
+      "steps": [
+        "确认技能位于 C:\\Users\\<用户名>\\.workbuddy\\skills。",
+        "在本机执行「推送 PUSH」。",
+        "到另一台机器执行「拉取 PULL」，重新打开 WorkBuddy。"
+      ],
+      "action": "none",
+      "severity": "info"
+    },
+    {
+      "id": "two-pc-open",
+      "match": [],
+      "title": "两台机器同时打开了 WorkBuddy",
+      "cause": "两边同时写数据库，会产生互相覆盖和分叉，合并也很难判断。",
+      "hint": "立即关闭其中一台，只保留一台操作，另一台下次拉取。",
+      "steps": [
+        "关闭不需要的那台 WorkBuddy。",
+        "保留的一台正常推送。",
+        "另一台下次使用前先拉取。"
+      ],
+      "action": "none",
+      "severity": "error"
+    },
+    {
+      "id": "sync-not-finished",
+      "match": [],
+      "title": "刚推送完就换机，数据没到",
+      "cause": "OneDrive 尚未把云端目录和状态文件上传完成，另一台机器读到的是旧快照。",
+      "hint": "等 OneDrive 显示上传完成后再换机。",
+      "steps": [
+        "在推送的机器上看 OneDrive 状态，确认「已是最新」。",
+        "通常需要 1 到 5 分钟。",
+        "到另一台机器刷新本程序，确认云端快照编号变化后再拉取。"
+      ],
+      "action": "none",
+      "severity": "warn"
+    },
+    {
+      "id": "timestamp-regression",
+      "match": [],
+      "title": "对话排序变旧了，但内容是最新的",
+      "cause": "合并时数据库取了并集，会话的更新时间可能回退到较早的值。不影响正文。",
+      "hint": "在该对话里随便发一句话即可刷新时间。",
+      "steps": [
+        "打开该对话。",
+        "发送任意一条消息后关闭，更新时间会刷新为当前时间。"
+      ],
+      "action": "none",
+      "severity": "info"
+    },
+    {
+      "id": "conflict-copy",
+      "match": ["conflict"],
+      "title": "同步盘生成了冲突副本",
+      "cause": "两端同时改动同一文件，同步盘保留了两份，命名里通常带 Conflict 或设备名。",
+      "hint": "程序会把冲突副本单独列出，不参与差异统计；确认内容后自行删除。",
+      "steps": [
+        "到「对话校验」页筛选「冲突副本」。",
+        "对比副本与原文件，确认哪一份是需要的。",
+        "保留需要的版本，删除多余副本；不要在两个位置都留着。"
+      ],
+      "action": "conflicts",
+      "severity": "warn"
+    }
+  ]
+}
