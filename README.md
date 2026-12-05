@@ -3,7 +3,7 @@
 Unofficial third-party desktop client for syncing WorkBuddy conversation data across multiple computers.
 Not affiliated with, endorsed by, or connected to WorkBuddy or its publisher.
 
-中文说明见下方；English first for public readers.
+**中文用户**：[查看完整中文说明 README.zh-CN.md](README.zh-CN.md)（含安装、首次使用、标准操作流程、界面功能、进程检测说明、与其他工具共存等）。下方仅有中文速览。
 
 ---
 

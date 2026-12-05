@@ -142,10 +142,24 @@ function Read-State($p) {
 function Write-State($p, $obj) {
     $obj | ConvertTo-Json | Set-Content $p -Encoding UTF8 -Force
 }
+function Get-WBMainProcessCount {
+    <# 只统计真正占用 workbuddy.db 的主程序进程。
+       WorkBuddy 新版会常驻以下辅助进程，它们不锁数据库，且主程序退出后可能残留：
+         WorkBuddyUpdateService / WorkBuddy-updater  -> 后台更新服务/更新器
+         workbuddy-cu*                              -> computer-use 辅助进程
+       若把它们计入， pull/push 会被永久误锁。判定口径必须与 core-common.psm1
+       的 Get-WBProcessCount 保持一致。 #>
+    $all = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
+    $main = @($all | Where-Object {
+        $_.ProcessName -match '^WorkBuddy(?:-app)?$'
+    })
+    return $main.Count
+}
 function Assert-Closed {
-    $n = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue).Count
+    $n = Get-WBMainProcessCount
     if ($n -gt 0) {
-        Write-Err "WorkBuddy is running ($n process(es)). Fully quit it (including the tray icon) first."
+        Write-Err "WorkBuddy is running ($n main process(es)). Fully quit it (including the tray icon) first."
+        Write-Err "Update services/updaters are ignored; only the app process that locks the database counts."
         Write-Err "The conversation database can only be copied while the app is closed."
         exit 1
     }
@@ -399,7 +413,7 @@ if ($Mode -eq "status") {
     } else { Write-Warn "  Identity folder missing (launch + log in once, then pull)" }
     if (Test-Link $SessLocal) { Write-OK "  Session junction: OK -> $((Get-Item $SessLocal -Force).Target)" }
     else { Write-Warn "  Session junction: NOT set (run pull as Administrator)" }
-    Write-Host "  WorkBuddy procs: $(@(Get-Process -Name 'WorkBuddy*' -ErrorAction SilentlyContinue).Count)"
+    Write-Host "  WorkBuddy main procs: $(Get-WBMainProcessCount)"
     if (Test-Path $SharedDir) {
         $mb = [math]::Round(((Get-ChildItem $SharedDir -Recurse -File | Measure-Object Length -Sum).Sum)/1MB,1)
         Write-Host "  Shared snapshot: $mb MB"

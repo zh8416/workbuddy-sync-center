@@ -291,9 +291,14 @@ function Invoke-JunctionSetup {
         }
     }
 
-    $running = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
+    # 只统计占用数据库的主程序；后台更新服务/更新器/计算机使用辅助进程不锁库，
+    # 且常驻不退出，计入会导致初始化永久被误锁。口径与 core-common.psm1 一致。
+    $running = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -match '^WorkBuddy(?:-app)?$'
+    })
     if ($running.Count -gt 0) {
-        Write-Err "WorkBuddy is running ($($running.Count) process(es)). Fully quit it (including the tray icon) first."
+        Write-Err "WorkBuddy is running ($($running.Count) main process(es)). Fully quit it (including the tray icon) first."
+        Write-Err "Update services/updaters are ignored; only the app process that locks the database counts."
         Write-Err "Layer 2 skipped. Layer 1 changes, if any, are kept."
         return
     }

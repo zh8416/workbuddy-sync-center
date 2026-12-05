@@ -79,12 +79,15 @@ function Write-WBLog {
 }
 
 function Get-WBProcessCount {
-    <# 只统计 WorkBuddy 主程序进程，排除 computer-use 等插件辅助进程（workbuddy-cu*）。
-       这些辅助进程在主程序退出后可能残留，若计入会导致"WorkBuddy 仍在运行"误判、写操作永久锁定。 #>
+    <# 只统计真正占用 workbuddy.db 的主程序进程（WorkBuddy / WorkBuddy-app）。
+       WorkBuddy 新版常驻的辅助进程不锁数据库，且主程序退出后仍可能残留，全部排除：
+         WorkBuddyUpdateService / WorkBuddy-updater -> 后台更新服务/更新器
+         workbuddy-cu*                              -> computer-use 辅助进程
+       若把它们计入，会误判"WorkBuddy 仍在运行"并把 pull/push 永久锁死。
+       此判定口径必须与 workbuddy-sync.ps1 的 Get-WBMainProcessCount 保持一致。 #>
     $all = @(Get-Process -Name "WorkBuddy*" -ErrorAction SilentlyContinue)
     $main = @($all | Where-Object {
-        $_.ProcessName -match '^WorkBuddy(?:-app)?$' -and
-        $_.ProcessName -notmatch '^workbuddy-cu'
+        $_.ProcessName -match '^WorkBuddy(?:-app)?$'
     })
     return $main.Count
 }
