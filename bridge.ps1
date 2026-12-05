@@ -216,8 +216,10 @@ try {
         }
         "closewb" {
             & $script:Log "正在关闭 WorkBuddy…"
-            $r = Invoke-WBCloseWorkBuddy -Log $script:Log
-            Out-Result ([pscustomobject]@{ Ok=$r.Ok; Before=$r.Before; Graceful=$r.Graceful; Forced=$r.Forced; Remaining=$r.Remaining })
+            $cfg = Get-WBConfig
+            $maxWait = [int]$(if ($Extra.PSObject.Properties['closeWaitSeconds'] -and $Extra.closeWaitSeconds) { $Extra.closeWaitSeconds } else { $cfg.CloseWaitSeconds })
+            $r = Invoke-WBCloseWorkBuddy -Log $script:Log -MaxWaitSeconds $maxWait
+            Out-Result ([pscustomobject]@{ Ok=$r.Ok; Before=$r.Before; Graceful=$r.Graceful; Forced=$r.Forced; Remaining=$r.Remaining; WaitedSec=$r.WaitedSec; CleanExit=$r.CleanExit; MaxWaitSeconds=$maxWait })
         }
         "init-machine" {
             # 新机一键初始化：调用内置 setup-workbuddy-sync.ps1（verify 或 setup）
@@ -281,12 +283,13 @@ try {
                 DeepVerifyDefault=$cfg.DeepVerifyDefault; ConfirmBeforeWrite=$cfg.ConfirmBeforeWrite
                 IncludeSettings=$cfg.IncludeSettings; IncludeCache=$cfg.IncludeCache
                 AutoRefresh=$cfg.AutoRefresh; AutoFixDb=$cfg.AutoFixDb
+                CloseWaitSeconds=$cfg.CloseWaitSeconds
                 CloudDir=$cfg.CloudConfigDir; LocalRoot=$cfg.LocalRoot
                 SyncRoot=$(if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { "" })
             })
         }
         "config-set" {
-            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb')) {
+            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb','closeWaitSeconds')) {
                 if ($null -ne $Extra.PSObject.Properties[$k]) { Save-WBConfigValue -Key $k -Value $Extra.$k }
             }
             $cfg = Get-WBConfig

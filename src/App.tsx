@@ -242,7 +242,7 @@ function mockAction(action: string): ActionOutcome {
   if (action === "config-get") {
     return { ok: true, logs: [], data: {
       KeepLocal: 3, KeepCloud: 3, DeepVerifyDefault: false, ConfirmBeforeWrite: true,
-      IncludeSettings: false, IncludeCache: false, AutoRefresh: 0,
+      IncludeSettings: false, IncludeCache: false, AutoRefresh: 0, AutoFixDb: false, CloseWaitSeconds: 8,
       CloudDir: "D:/OneDrive/WorkBuddy-Config", LocalRoot: "C:/Users/demo/.workbuddy",
     } };
   }
@@ -1088,6 +1088,7 @@ function SettingsView() {
           includeCache: !!form.IncludeCache,
           autoRefreshSeconds: Number(form.AutoRefresh),
           autoFixDb: !!form.AutoFixDb,
+          closeWaitSeconds: Math.min(30, Math.max(3, Number(form.CloseWaitSeconds) || 8)),
         },
       });
       // 同步根目录属于本机设置，写入 settings.json（桥接环境变量据此注入）
@@ -1164,6 +1165,10 @@ function SettingsView() {
           <div className="setting-row">
             <div><strong>{L("自动修复数据库残留")}</strong><span>{L("启动时及同步操作后检查；发现可安全清理的残留时自动备份并改名，绝不删除数据")}</span></div>
             <input type="checkbox" checked={!!form.AutoFixDb} onChange={(e) => set("AutoFixDb", e.target.checked)} />
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("一键关闭最长等待")}</strong><span>{L("秒；每秒检测一次，退出干净即结束，超时才强杀（3-30）")}</span></div>
+            <input type="number" min="3" max="30" value={form.CloseWaitSeconds ?? 8} onChange={(e) => set("CloseWaitSeconds", e.target.value)} />
           </div>
           <div className="setting-foot">
             <span className={msg.startsWith("✓") ? "ok-text" : "warn-text"}>{msg}</span>
