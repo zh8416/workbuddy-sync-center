@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { t, getLang, applyLang } from "./lang";
 import type { Lang } from "./i18n";
+import { initTheme, getThemeMode, setThemeMode, subscribeTheme, effectiveTheme, type ThemeMode } from "./theme";
 
 /* ------------------------------ 类型定义 ------------------------------ */
 type NavKey =
@@ -219,7 +220,8 @@ const L = (s: string) => t(s);
 export default function App() {
   const [active, setActive] = useState<NavKey>("dashboard");
   const [verdict, setVerdict] = useState<Verdict | null>(null);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(getThemeMode());
+  const [theme, setTheme] = useState<"dark" | "light">(effectiveTheme());
   const [lang, setLang] = useState<Lang>(getLang());
   const [busy, setBusy] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
@@ -227,6 +229,17 @@ export default function App() {
   const [setupDone, setSetupDone] = useState(false);
   const [statusReady, setStatusReady] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
+
+  // 主题：模块加载时读取选择并跟随系统；系统主题变化时自动更新实际主题
+  useEffect(() => {
+    initTheme();
+    setTheme(effectiveTheme());
+    return subscribeTheme((t) => setTheme(t));
+  }, []);
+  const chooseTheme = (m: ThemeMode) => {
+    setThemeModeState(m);
+    setTheme(setThemeMode(m));
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -319,7 +332,7 @@ export default function App() {
   const pc = verdict?.processCount ?? 0;
   const level = verdict?.level ?? "ok";
 
-  if (!setupDone) return <SetupWizard onDone={() => setSetupDone(true)} />;
+  if (!setupDone) return <div data-theme={theme}><SetupWizard onDone={() => setSetupDone(true)} /></div>;
 
   return (
     <div className="app" data-theme={theme}>
@@ -342,9 +355,11 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <button className="theme-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? "☀ Light" : "☾ Dark"}
-          </button>
+          <div className="theme-group" role="group" aria-label={L("主题")}>
+            <button className={`theme-btn ${themeMode === "dark" ? "on" : ""}`} title={L("深色")} onClick={() => chooseTheme("dark")}>☾</button>
+            <button className={`theme-btn ${themeMode === "light" ? "on" : ""}`} title={L("浅色")} onClick={() => chooseTheme("light")}>☀</button>
+            <button className={`theme-btn ${themeMode === "auto" ? "on" : ""}`} title={L("跟随系统")} onClick={() => chooseTheme("auto")}>◇</button>
+          </div>
           <button className="theme-btn" onClick={() => { const next: Lang = lang === "zh" ? "en" : "zh"; applyLang(next); setLang(next); }}>
             {lang === "zh" ? "EN" : "中文"}
           </button>
@@ -1001,6 +1016,30 @@ interface ProbeResult {
   checkedAt: string;
 }
 
+/** PowerShell 桥接返回 PascalCase，统一适配为前端 camelCase（与 status 同样的问题） */
+function normalizeProbe(d: any): ProbeResult {
+  const lf = d?.LocalFormat ?? d?.localFormat ?? {};
+  return {
+    state: d?.State ?? d?.state ?? "fresh",
+    configured: d?.Configured ?? d?.configured ?? false,
+    hasHistory: d?.HasHistory ?? d?.hasHistory ?? false,
+    historySignals: Array.isArray(d?.HistorySignals) ? d.HistorySignals
+      : Array.isArray(d?.historySignals) ? d.historySignals : [],
+    recommendedCloudDir: d?.RecommendedCloudDir ?? d?.recommendedCloudDir ?? "",
+    cloudCandidates: Array.isArray(d?.CloudCandidates) ? d.CloudCandidates
+      : Array.isArray(d?.cloudCandidates) ? d.cloudCandidates : [],
+    localRoot: d?.LocalRoot ?? d?.localRoot ?? "",
+    localFormat: {
+      version: lf?.Version ?? lf?.version ?? "none",
+      compatible: lf?.Compatible ?? lf?.compatible ?? "unknown",
+      detail: lf?.Detail ?? lf?.detail ?? "",
+      jsonlCount: lf?.JsonlCount ?? lf?.jsonlCount ?? 0,
+    },
+    machineName: d?.MachineName ?? d?.machineName ?? "",
+    checkedAt: d?.CheckedAt ?? d?.checkedAt ?? "",
+  };
+}
+
 function SetupWizard({ onDone }: { onDone: () => void }) {
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [probing, setProbing] = useState(true);
@@ -1016,9 +1055,12 @@ function SetupWizard({ onDone }: { onDone: () => void }) {
     const finish = (p: ProbeResult | null) => { if (!cancelled) { setProbe(p); setProbing(false); } };
     const timer = setTimeout(() => finish(null), 8000);
     if (!isTauri) { clearTimeout(timer); finish(null); return; }
-    invoke<ProbeResult>("probe_machine").then((p) => {
+    invoke<any>("probe_machine").then((raw) => {
       clearTimeout(timer);
+      const p = normalizeProbe(raw);
       finish(p);
+      // 已配置过（含从旧版本迁移来的配置）无需再走向导，直接进入主界面
+      if (p.configured && p.state === "configured") { onDone(); return; }
       if (p.recommendedCloudDir) setDir(p.recommendedCloudDir);
       if (p.state === "historical") setMode("join");
       if (p.state === "fresh") setMode("init");

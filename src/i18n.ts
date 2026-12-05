@@ -10,6 +10,7 @@ const DICT: Record<string, string> = {
   "使用说明": "Help", "设置": "Settings", "工作台": "Workspace", "工具": "Tools",
   "本机": "This PC", "设备信息": "Device info", "资源监控": "Resources",
   "各设备操作记录": "Activity by device",
+  "主题": "Theme", "深色": "Dark", "浅色": "Light", "跟随系统": "Follow system",
   "刷新状态": "Refresh status", "刷新": "Refresh", "导出 CSV": "Export CSV",
   "执行中": "Running", "请稍候": "please wait", "就绪 · 状态已裁决": "Ready · status resolved",
   "正在检测本机与云端状态…": "Checking local and cloud status…",
