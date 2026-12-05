@@ -90,6 +90,19 @@ function normalizeDbHealth(d: any): DbHealth {
   };
 }
 
+function normalizeDbFix(d: any): DbFixResult {
+  return {
+    ok: !!(d?.Ok ?? d?.ok),
+    code: d?.Code ?? d?.code ?? "",
+    message: d?.Message ?? d?.message ?? "",
+    renamed: Array.isArray(d?.Renamed) ? d.Renamed : Array.isArray(d?.renamed) ? d.renamed : [],
+    skipped: Array.isArray(d?.Skipped) ? d.Skipped : Array.isArray(d?.skipped) ? d.skipped : [],
+    backupDir: d?.BackupDir ?? d?.backupDir ?? "",
+    status: d?.Status ?? d?.status ?? "",
+    headline: d?.Headline ?? d?.headline ?? "",
+  };
+}
+
 const ACTION_LABELS: Record<string, string> = {
   merge: "智能双向合并",
   pull: "拉取 PULL",
@@ -327,16 +340,8 @@ export default function App() {
       if (autoFix && h.canFix && !h.workBuddyRunning) {
         const fx = await runAction("db-fix");
         if (fx.data) {
-          const fr: DbFixResult = {
-            ok: !!fx.ok,
-            code: fx.data.Code ?? fx.data.code ?? "",
-            message: fx.data.Message ?? fx.data.message ?? "",
-            renamed: Array.isArray(fx.data.Renamed) ? fx.data.Renamed : [],
-            skipped: Array.isArray(fx.data.Skipped) ? fx.data.Skipped : [],
-            backupDir: fx.data.BackupDir ?? "",
-            status: fx.data.Status ?? "",
-            headline: fx.data.Headline ?? "",
-          };
+          const fr = normalizeDbFix(fx.data);
+          fr.ok = fr.ok || !!fx.ok;
           setDbFix(fr);
           // 修复后重新检查，刷新为 healthy
           const r2 = await runAction("db-health");
@@ -408,6 +413,16 @@ export default function App() {
         return r;
       }
       if (action !== "status") {
+        // 数据库动作的结果必须写回卡片，否则只走进度条、界面一直显示「尚未检查」
+        if (action === "db-health" && r.data) {
+          setDbHealth(normalizeDbHealth(r.data));
+        } else if (action === "db-fix" && r.data) {
+          const fr = normalizeDbFix(r.data);
+          fr.ok = fr.ok || !!r.ok;
+          setDbFix(fr);
+          // 修复后重检一次，让卡片刷新为修复后的真实状态
+          void checkDbHealth({ quiet: true });
+        }
         setToast({ kind: "ok", text: "操作完成" });
         await refresh();
         // 同步操作完成后做一次数据库健康检查（拉取/推送/合并最易留下锁残留）
