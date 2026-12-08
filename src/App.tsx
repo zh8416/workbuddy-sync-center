@@ -1510,7 +1510,26 @@ function SettingsView() {
   const [form, setForm] = useState<any>(null);
   const [msg, setMsg] = useState("");
   const [saving, setSaving] = useState(false);
+  const [closeAction, setCloseAction] = useState<string>("exit");
   useEffect(() => { if (data) setForm(data); }, [data]);
+  // 关闭窗口行为存于 Rust settings.json，与 PowerShell 配置分离，切换即时生效。
+  useEffect(() => {
+    if (!isTauri) return;
+    invoke<any>("get_settings")
+      .then((s) => setCloseAction(s.close_action === "tray" ? "tray" : "exit"))
+      .catch(() => { });
+  }, []);
+  const changeCloseAction = async (v: string) => {
+    setCloseAction(v);
+    if (!isTauri) return;
+    try {
+      const s = await invoke<any>("get_settings");
+      await invoke("save_settings", { settings: { ...s, close_action: v } });
+      setMsg("✓ " + L("已切换，下次关闭窗口生效"));
+    } catch (e: any) {
+      setMsg(`保存失败：${e?.message || e}`);
+    }
+  };
   const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
   const save = async () => {
     if (!form) return;
@@ -1603,6 +1622,13 @@ function SettingsView() {
           <div className="setting-row">
             <div><strong>{L("自动修复数据库残留")}</strong><span>{L("启动时及同步操作后检查；发现可安全清理的残留时自动备份并改名，绝不删除数据")}</span></div>
             <input type="checkbox" checked={!!form.AutoFixDb} onChange={(e) => set("AutoFixDb", e.target.checked)} />
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("关闭窗口时")}</strong><span>{L("关闭窗口后继续后台运行，从托盘图标退出")}</span></div>
+            <select value={closeAction} onChange={(e) => void changeCloseAction(e.target.value)}>
+              <option value="exit">{L("退出程序")}</option>
+              <option value="tray">{L("隐藏到托盘")}</option>
+            </select>
           </div>
           <div className="setting-foot">
             <span className={msg.startsWith("✓") ? "ok-text" : "warn-text"}>{msg}</span>

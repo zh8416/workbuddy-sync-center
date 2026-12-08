@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use tauri::{Emitter, Manager};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -47,6 +50,9 @@ struct Settings {
     keep_local: i32,
     keep_cloud: i32,
     deep_verify: bool,
+    /// 关闭主窗口时的行为：exit=退出进程；tray=隐藏窗口、托盘后台运行。
+    /// 默认 exit，保持既有行为；用户可在设置页即时切换。
+    close_action: String,
 }
 
 impl Default for Settings {
@@ -59,6 +65,7 @@ impl Default for Settings {
             keep_local: 3,
             keep_cloud: 3,
             deep_verify: false,
+            close_action: "exit".into(),
         }
     }
 }
@@ -97,6 +104,14 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
     let p = settings_path(&app)?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&p, text).map_err(|e| e.to_string())
+}
+
+/// 读取关闭窗口行为（托盘/关闭事件回调使用）；任何异常都回退到 exit，避免"关不掉"。
+fn read_close_action(app: &tauri::AppHandle) -> String {
+    match get_settings(app.clone()) {
+        Ok(s) if s.close_action == "tray" => "tray".into(),
+        _ => "exit".into(),
+    }
 }
 
 #[tauri::command]
@@ -391,6 +406,65 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        // 拦截主窗口关闭：按用户设置决定退出进程还是隐藏到托盘后台运行。
+        // 自动更新调用 exit_app 走的是直接 exit，不触发此事件，不受影响。
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if read_close_action(&app) == "tray" {
+                    api.prevent_close();
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                } else {
+                    app.exit(0);
+                }
+            }
+        })
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show_window", "显示主窗口", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit_app", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            // Tauri 已把 bundle.icon 嵌入为默认窗口图标，直接复用作为托盘图标。
+            let icon = app
+                .default_window_icon()
+                .cloned()
+                .unwrap_or_else(|| Image::new_owned(vec![0, 0, 0, 0], 1, 1));
+            let tray = TrayIconBuilder::new()
+                .icon(icon)
+                .menu(&menu)
+                .tooltip("WB Sync Center")
+                .show_menu_on_left_click(false)
+                .show_menu_on_right_click(true)
+                // 左键单击不再弹菜单；左键双击打开并聚焦主窗口。
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show_window" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit_app" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            // AppHandle 持有托盘图标，避免 setup 结束即被 drop 导致图标消失。
+            app.manage(tray);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             run_action,
             get_settings,
