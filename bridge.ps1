@@ -140,6 +140,15 @@ try {
                 LocalMachineName=$env:COMPUTERNAME
             })
         }
+        "workbuddy-running" {
+            # 轻量进程探测：只数真正占用数据库的主程序，供退出提醒轮询使用。
+            # 不跑 status 全套流程（审计回灌/深度校验），避免高频轮询开销。
+            $n = Get-WBProcessCount
+            Out-Result ([pscustomobject]@{
+                Ok=$true; Running=([bool]($n -gt 0)); ProcessCount=$n
+                CheckedAt=(Get-Date).ToString("o")
+            })
+        }
         "db-health" {
             # 只读数据库健康检查；Deep=true 时额外做完整性校验
             $lr = if ($Extra.LocalRoot) { [string]$Extra.LocalRoot } else { "" }
@@ -325,8 +334,12 @@ try {
                 Out-Result (@{ ok=$false; error="已是最新版本，无需更新"; HasUpdate=$false })
                 break
             }
-            # 下载：按所选镜像 → 官方 → 其它镜像依次尝试
-            $pkg = Save-WBUpdatePackage -DownloadUrl $chk.DownloadUrl -DownloadUrls @($chk.DownloadUrls) -ExpectedSize $chk.Size
+            # 下载：按所选镜像 → 官方 → 其它镜像依次尝试；字节级进度转成前端进度条事件。
+            $progressCb = {
+                param($step, $total, $label)
+                Emit-WBProgress -step $step -total $total -label $label -phase "step"
+            }
+            $pkg = Save-WBUpdatePackage -DownloadUrl $chk.DownloadUrl -DownloadUrls @($chk.DownloadUrls) -ExpectedSize $chk.Size -EmitProgress $progressCb
             # 启动独立更新器（等客户端退出→静默装→重启）
             $apply = Start-WBUpdateApply -PackagePath $pkg -ExePath $exe
             Out-Result ([pscustomobject]@{

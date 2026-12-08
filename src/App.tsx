@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { t, getLang, applyLang } from "./lang";
 import type { Lang } from "./i18n";
@@ -369,6 +370,16 @@ export default function App() {
   const updateCheckChainRef = useRef<Promise<UpdateInfo | null>>(Promise.resolve(null));
   const [updateDismissed, setUpdateDismissed] = useState(false);
 
+  // WorkBuddy 退出提醒：轮询主进程数，运行中→退出且持续一段时间后弹窗提醒推送。
+  const [wbExitPrompt, setWbExitPrompt] = useState(false);
+  const wbPrevRunning = useRef<boolean | null>(null);
+  const wbStopSince = useRef<number | null>(null);
+  const wbPrompted = useRef(false);
+  const busyRef = useRef(busy);
+  const updatingRef = useRef(updating);
+  busyRef.current = busy;
+  updatingRef.current = updating;
+
   // 主题：模块加载时读取选择并跟随系统；系统主题变化时自动更新实际主题
   useEffect(() => {
     initTheme();
@@ -569,8 +580,49 @@ export default function App() {
     return () => { if (updateTimer) window.clearTimeout(updateTimer); unlisten?.(); };
   }, [refresh, setupDone, checkDbHealth, checkUpdate]);
 
+  // WorkBuddy 退出提醒：5 秒轮询轻量进程探测；运行中→退出持续 15 秒才弹窗，
+  // 避免自动更新重启误报。客户端在托盘后台时自动拉起主界面再提示。
+  useEffect(() => {
+    if (!isTauri || !setupDone) return;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight || busyRef.current || updatingRef.current) return;
+      inFlight = true;
+      try {
+        const r = await runAction("workbuddy-running");
+        if (!r.ok || !r.data) return;
+        const running = !!(r.data.Running ?? (Number(r.data.ProcessCount) > 0));
+        const prev = wbPrevRunning.current;
+        wbPrevRunning.current = running;
+        if (prev === null) { wbStopSince.current = null; return; }
+        if (running) {
+          wbStopSince.current = null;
+          if (wbPrompted.current) { wbPrompted.current = false; setWbExitPrompt(false); }
+          return;
+        }
+        if (!prev) { wbStopSince.current = null; return; }
+        if (wbPrompted.current) return;
+        const now = Date.now();
+        if (wbStopSince.current === null) { wbStopSince.current = now; return; }
+        if (now - wbStopSince.current >= 15000) {
+          wbPrompted.current = true;
+          setWbExitPrompt(true);
+          try { const w = getCurrentWindow(); await w.show(); await w.setFocus(); } catch { }
+        }
+      } catch { } finally { inFlight = false; }
+    };
+    const interval = window.setInterval(() => { void poll(); }, 5000);
+    const kickoff = window.setTimeout(() => { void poll(); }, 1200);
+    return () => { window.clearInterval(interval); window.clearTimeout(kickoff); };
+  }, [setupDone]);
+
   const doAction = useCallback(async (action: string, opts: { force?: boolean; deep?: boolean } = {}) => {
     if (busy) return;
+    // 用户已手动推送，本次退出不再重复提醒
+    if (action === "push" || action === "forcepush") {
+      wbPrompted.current = true;
+      setWbExitPrompt(false);
+    }
     if (action !== "status") {
       setBusy(true);
       setLogs([`==== ${new Date().toLocaleTimeString()}  ${action} ====`]);
@@ -697,6 +749,7 @@ export default function App() {
               updating={updating}
               checking={checkingUpdate}
               appVersion={appInfo.version}
+              progress={progress}
             />
           )}
           {active === "runbook" && <RunbookView doAction={doAction} />}
@@ -711,6 +764,24 @@ export default function App() {
       </main>
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
+
+      {wbExitPrompt && (
+        <div className="modal-mask" role="presentation">
+          <div className="modal-card" role="dialog" aria-modal="true" aria-label={L("WorkBuddy 已退出")}>
+            <div className="modal-head">
+              <strong>{L("WorkBuddy 已退出")}</strong>
+              <button className="modal-close" aria-label={L("关闭")} onClick={() => setWbExitPrompt(false)}>×</button>
+            </div>
+            <p className="modal-body">{L("对话改动可能尚未推送到云端。现在执行 PUSH，避免本机进度丢失。")}</p>
+            <div className="modal-foot">
+              <button className="btn ghost" onClick={() => setWbExitPrompt(false)}>{L("稍后再说")}</button>
+              <button className="btn primary" disabled={busy} onClick={() => { setWbExitPrompt(false); void doAction("push"); }}>
+                {L("立即推送")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1297,13 +1368,14 @@ function HelpView() {
 }
 
 /* ------------------------------ 自动更新 ------------------------------ */
-function UpdateView({ updateInfo, onCheckUpdate, onApplyUpdate, updating, checking, appVersion }: {
+function UpdateView({ updateInfo, onCheckUpdate, onApplyUpdate, updating, checking, appVersion, progress }: {
   updateInfo: UpdateInfo | null;
   onCheckUpdate: () => void;
   onApplyUpdate: () => void;
   updating: boolean;
   checking: boolean;
   appVersion: string;
+  progress: ProgressState | null;
 }) {
   const { data, loading, error, reload } = useQuery("config-get");
   const [form, setForm] = useState<any>(null);
@@ -1402,6 +1474,15 @@ function UpdateView({ updateInfo, onCheckUpdate, onApplyUpdate, updating, checki
               : "—"}
           </span>
         </div>
+        {updating && progress?.action === "update-apply" && (
+          <div className="update-download">
+            <div className="download-head">
+              <span>{L("正在下载安装包")}</span>
+              <span>{progress.label || `${progressPercent(progress)}%`}</span>
+            </div>
+            <div className="progress-track"><div className="progress-fill" style={{ width: `${progressPercent(progress)}%` }} /></div>
+          </div>
+        )}
         <div className="setting-foot">
           <span className="hint-text">
             {updateInfo?.checkedAt ? `${L("检查于")} ${new Date(updateInfo.checkedAt).toLocaleString()}` : ""}

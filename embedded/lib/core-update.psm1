@@ -368,8 +368,15 @@ function Save-WBUpdatePackage {
     param(
         [string]$DownloadUrl = "",
         [string[]]$DownloadUrls = @(),
-        [long]$ExpectedSize = 0
+        [long]$ExpectedSize = 0,
+        # 可选进度回调：param($bytesRead, $totalBytes, $label)，由 bridge 转成 @@PROGRESS@@ 事件。
+        [scriptblock]$EmitProgress = $null
     )
+
+    function Format-WBMB([double]$bytes) {
+        if ($bytes -le 0) { return "0 MB" }
+        return ("{0:N1} MB" -f ($bytes / 1MB))
+    }
 
     $tmp = Join-Path $env:TEMP "wb-update"
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -385,19 +392,59 @@ function Save-WBUpdatePackage {
         $dest = Join-Path $tmp $name
         try {
             if (Test-Path $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }
-            $orig = [System.Net.ServicePointManager]::SecurityProtocol
-            $origProgress = $ProgressPreference
-            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-            $ProgressPreference = 'SilentlyContinue'
+            if ($EmitProgress) { & $EmitProgress 0 0 "正在连接镜像…" }
+            # Windows PowerShell 5.1 不会自动加载 System.Net.Http，必须显式加载。
+            Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+
+            # 流式下载：老版本 Invoke-WebRequest -OutFile 无法回传进度，
+            # 这里用 HttpClient + ResponseHeadersRead 边读边写，并节流上报字节数。
+            $client = New-Object System.Net.Http.HttpClient
+            $client.Timeout = [TimeSpan]::FromSeconds(300)
             try {
-                $headers = @{ 'User-Agent'='WB-Sync-Center-Updater' }
-                Invoke-WebRequest -Uri $url -OutFile $dest -Headers $headers -TimeoutSec 300 -UseBasicParsing
-            } finally {
-                $ProgressPreference = $origProgress
-                if ([System.Net.ServicePointManager]::SecurityProtocol -ne $orig) {
-                    [System.Net.ServicePointManager]::SecurityProtocol = $orig
+                $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ([Uri]$url))
+                $req.Headers.UserAgent.ParseAdd("WB-Sync-Center-Updater")
+                $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+                try {
+                    if (-not $resp.IsSuccessStatusCode) { throw ("HTTP " + [int]$resp.StatusCode) }
+                    $total = [long]0
+                    if ($resp.Content.Headers.ContentLength.HasValue) {
+                        $total = [long]$resp.Content.Headers.ContentLength.Value
+                    }
+                    if ($total -le 0) { $total = [long]$ExpectedSize }
+                    $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                    $fs = [System.IO.File]::Create($dest)
+                    try {
+                        $buf = New-Object 'System.Byte[]' 262144
+                        $readTotal = [long]0
+                        $lastEmit = [DateTime]::MinValue
+                        while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $fs.Write($buf, 0, $n)
+                            $readTotal += $n
+                            $now = Get-Date
+                            if ($EmitProgress -and ($now - $lastEmit).TotalMilliseconds -ge 200) {
+                                $lastEmit = $now
+                                $label = if ($total -gt 0) {
+                                    (Format-WBMB $readTotal) + " / " + (Format-WBMB $total)
+                                } else {
+                                    Format-WBMB $readTotal
+                                }
+                                & $EmitProgress ([int]$readTotal) ([int]$total) $label
+                            }
+                        }
+                        if ($EmitProgress) {
+                            & $EmitProgress ([int]$readTotal) ([int]$total) ((Format-WBMB $readTotal) + " 下载完成")
+                        }
+                    } finally {
+                        if ($fs) { $fs.Dispose() }
+                        if ($stream) { $stream.Dispose() }
+                    }
+                } finally {
+                    if ($resp) { $resp.Dispose() }
                 }
+            } finally {
+                if ($client) { $client.Dispose() }
             }
+
             if (-not (Test-Path $dest)) { throw "下载后文件不存在: $dest" }
             $len = (Get-Item $dest).Length
             if ($ExpectedSize -gt 0 -and $len -ne $ExpectedSize) {
@@ -405,6 +452,7 @@ function Save-WBUpdatePackage {
             }
             return $dest
         } catch {
+            if ($EmitProgress) { & $EmitProgress 0 0 "切换镜像重试…" }
             $lastError = "下载失败 [$url]: " + $_.Exception.Message
         }
     }
