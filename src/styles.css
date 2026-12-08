@@ -331,8 +331,12 @@ select:focus, .filter-input:focus { border-color: var(--accent); }
 .rule-body li, .help-card li { margin: 4px 0; }
 .rule-body .btn { margin-top: 12px; }
 .help-card { padding: 16px 18px; }
-.help-card h3 { font-size: 14.5px; margin-bottom: 10px; color: var(--text); }
-.help-card p { font-size: 12.5px; line-height: 1.75; color: var(--muted); margin: 6px 0; }
+.help-card h3 { font-size: 14px; font-weight: 600; line-height: 1.6; margin-bottom: 8px; color: var(--text); }
+.help-card p, .help-card li { font-size: 12.5px; line-height: 1.75; color: var(--muted); }
+.help-card p { margin: 6px 0; }
+.help-card ol, .help-card ul { margin: 6px 0 6px 20px; padding: 0; }
+.help-card li { margin: 4px 0; }
+.help-card ol li::marker { color: var(--muted); }
 
 .settings-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px 18px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--border); }

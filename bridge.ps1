@@ -55,6 +55,7 @@ Import-Module (Join-Path $LibDir "core-sync.psm1")     -Force -DisableNameChecki
 Import-Module (Join-Path $LibDir "core-probe.psm1")    -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-dbhealth.psm1") -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-update.psm1")   -Force -DisableNameChecking
+Import-Module (Join-Path $LibDir "core-doc.psm1")      -Force -DisableNameChecking
 
 # 把非 ASCII 字符转义成 \uXXXX，确保 stdout 是纯 ASCII，
 # 彻底规避 PowerShell 5.1 子进程 OEM 代码页（GBK）导致的中文乱码/JSON 截断。
@@ -292,6 +293,20 @@ try {
             $lib = Read-WBEmbeddedJson "help.json"
             $sections = if ($lib -and $lib.sections) { @($lib.sections) } else { @() }
             Out-Result ([pscustomobject]@{ Sections=$sections })
+        }
+        "doc-get" {
+            $name = "help"
+            if ($null -ne $Extra.PSObject.Properties['name']) { $name = [string]$Extra.name }
+            $d = Get-WBDoc -Name $name
+            if (-not $d.Ok) { Out-Result (@{ ok=$false; error=$d.Error }) }
+            else {
+                Out-Result ([pscustomobject]@{
+                    Ok=$true; Sections=$d.Sections; Title=[string]$d.Title
+                    Subtitle=[string]$d.Subtitle; Updated=[bool]$d.Updated
+                    Source=[string]$d.Source; FromCache=[bool]$d.FromCache
+                    FetchedAt=[string]$d.FetchedAt
+                })
+            }
         }
         "update-sources" {
             $cfg = Get-WBConfig

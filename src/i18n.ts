@@ -41,6 +41,8 @@ const DICT: Record<string, string> = {
   "WorkBuddy 退出提醒样式": "Exit reminder style",
   "客户端内显示弹窗，或使用 Windows 原生通知": "Show an in-app dialog or a native Windows notification",
   "客户端内提醒": "In-app dialog", "Windows 原生弹窗": "Windows notification",
+  "文档加载失败": "Failed to load document", "来源": "Source", "已更新": "updated",
+  "正在获取说明文档…": "Fetching documentation...", "第": "Section", "节": "",
   "数据库健康检查": "DB health check", "修复数据库": "Repair database",
   "数据库健康": "Database health", "尚未检查": "Not checked yet",
   "重新检查": "Re-check", "已清理": "Cleaned", "个残留文件": "stale files",

@@ -1439,20 +1439,44 @@ function RunbookView({ doAction }: { doAction: any }) {
 
 /* ------------------------------ 使用说明 ------------------------------ */
 function HelpView() {
-  const { data, loading, error } = useQuery("help");
-  const sections: any[] = data?.Sections ?? data?.sections ?? [];
+  const [doc, setDoc] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError("");
+    void runAction("doc-get", { extra: { name: "help" } }).then((r) => {
+      if (!alive) return;
+      if (r.ok && r.data) setDoc(r.data);
+      else setError(r.error || L("文档加载失败"));
+    }).catch((e) => {
+      if (alive) setError(String(e));
+    }).finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, []);
+  const sections: any[] = doc?.Sections ?? [];
   return (
     <div className="view">
-      <div className="view-head"><div><h2>{L("使用说明")}</h2><p>{L("换机流程、标准操作顺序、常见问题（读取自 help.json）")}</p></div></div>
-      <QueryState loading={loading} error={error} />
+      <div className="view-head">
+        <div>
+          <h2>{doc?.Title || L("使用说明")}</h2>
+          <p>
+            {doc?.Subtitle || L("换机流程、标准操作顺序、常见问题")}
+            {doc?.Source ? ` · ${L("来源")}：${doc.Source}${doc.Updated ? ` · ${L("已更新")}` : ""}` : ""}
+          </p>
+        </div>
+      </div>
+      {loading && <div className="placeholder">{L("正在获取说明文档…")}</div>}
+      {!loading && error && <div className="placeholder warn-text">{error}</div>}
       {!loading && !error && (
         <div className="help-list">
           {sections.map((s, i) => (
             <div className="help-card" key={i}>
-              <h3>{s.title ?? `第 ${i + 1} 节`}</h3>
-              {(s.body ?? []).map((p: string, n: number) => <p key={n}>{p}</p>)}
+              <h3>{s.title ?? `${L("第")} ${i + 1} ${L("节")}`}</h3>
+              {(s.body ?? []).map((p: string, n: number) => <p key={`b${n}`}>{p}</p>)}
               {!!(s.steps ?? []).length && (
-                <ol>{s.steps.map((step: string, n: number) => <li key={n}>{step}</li>)}</ol>
+                <ol>{s.steps.map((step: string, n: number) => <li key={`s${n}`}>{step}</li>)}</ol>
               )}
             </div>
           ))}
