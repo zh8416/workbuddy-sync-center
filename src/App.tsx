@@ -180,6 +180,14 @@ function progressPercent(p: ProgressState | null, action?: string): number {
 /* ------------------------------ 调用封装 ------------------------------ */
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+// 诊断日志：写到客户端 AppData/diagnostic.log，便于用户退出 WorkBuddy 后回查程序是否按预期执行。
+async function diag(line: string) {
+  if (!isTauri) return;
+  try {
+    await invoke("append_diagnostic_log", { line: `[${new Date().toISOString()}] ${line}` });
+  } catch { /* 诊断失败不影响主流程 */ }
+}
+
 // Rust 后端用全局 BUSY 标志拒绝并发 run_action（"已有操作正在执行，请等待完成"）。
 // 前端在这里串行排队，避免进入某个页面时多个查询互相打架。
 let actionQueue: Promise<unknown> = Promise.resolve();
@@ -375,8 +383,10 @@ export default function App() {
   const wbPrevRunning = useRef<boolean | null>(null);
   const wbStopSince = useRef<number | null>(null);
   const wbPrompted = useRef(false);
+  const wbLastCount = useRef<number | null>(null);
   const busyRef = useRef(busy);
   const updatingRef = useRef(updating);
+  const refreshInFlight = useRef(false);
   busyRef.current = busy;
   updatingRef.current = updating;
 
@@ -557,9 +567,28 @@ export default function App() {
     // 启动时：做一次数据库健康检查（静默，不打断用户；开关由检查函数自行读取）
     void checkDbHealth({ quiet: true });
     if (!isTauri) return;
+    void diag("APP monitor started");
     // 启动时：延迟 4 秒做一次静默更新检查，避开首次 status 读取，
     // 有新版时顶部横幅提示，不打断当前操作。
     const updateTimer = window.setTimeout(() => { void checkUpdate({ quiet: true }); }, 4000);
+    // 定时刷新状态与数据库健康：顶部 WorkBuddy 徽标、卡片黄字提示不再依赖手动刷新。
+    // 每 5 秒一次；正在执行操作或更新时跳过，避免和 run_action 的全局 BUSY 锁打架。
+    const statusTimer = window.setInterval(() => {
+      if (busyRef.current || updatingRef.current || refreshInFlight.current) {
+        void diag("STATUS skip (busy/updating/inflight)");
+        return;
+      }
+      refreshInFlight.current = true;
+      void (async () => {
+        try {
+          await refresh();
+          await checkDbHealth({ quiet: true });
+          void diag("STATUS tick done");
+        } catch (e) {
+          void diag(`STATUS tick error: ${String(e)}`);
+        } finally { refreshInFlight.current = false; }
+      })();
+    }, 5000);
     let unlisten: (() => void) | undefined;
     listen<{ action: string; line?: string; step?: number; total?: number; label?: string; phase?: string }>("sync-progress", (e) => {
       const p = e.payload;
@@ -577,39 +606,80 @@ export default function App() {
         });
       }
     }).then((fn) => { unlisten = fn; });
-    return () => { if (updateTimer) window.clearTimeout(updateTimer); unlisten?.(); };
+    return () => {
+      if (updateTimer) window.clearTimeout(updateTimer);
+      if (statusTimer) window.clearInterval(statusTimer);
+      unlisten?.();
+    };
   }, [refresh, setupDone, checkDbHealth, checkUpdate]);
 
-  // WorkBuddy 退出提醒：5 秒轮询轻量进程探测；运行中→退出持续 15 秒才弹窗，
+  // WorkBuddy 退出提醒：5 秒轮询轻量进程探测；运行中→退出持续 3 秒才弹窗，
   // 避免自动更新重启误报。客户端在托盘后台时自动拉起主界面再提示。
   useEffect(() => {
     if (!isTauri || !setupDone) return;
     let inFlight = false;
     const poll = async () => {
-      if (inFlight || busyRef.current || updatingRef.current) return;
+      if (inFlight || busyRef.current || updatingRef.current) {
+        void diag("EXIT skip (busy/updating/inflight)");
+        return;
+      }
       inFlight = true;
       try {
         const r = await runAction("workbuddy-running");
-        if (!r.ok || !r.data) return;
-        const running = !!(r.data.Running ?? (Number(r.data.ProcessCount) > 0));
-        const prev = wbPrevRunning.current;
-        wbPrevRunning.current = running;
-        if (prev === null) { wbStopSince.current = null; return; }
-        if (running) {
-          wbStopSince.current = null;
-          if (wbPrompted.current) { wbPrompted.current = false; setWbExitPrompt(false); }
+        if (!r.ok || !r.data) {
+          void diag(`EXIT probe failed: ${r.error || "no data"}`);
           return;
         }
-        if (!prev) { wbStopSince.current = null; return; }
+        const n = Number(r.data.ProcessCount);
+        if (Number.isFinite(n)) {
+          if (wbLastCount.current !== n) {
+            void diag(`EXIT count=${n} running=${!!r.data.Running}`);
+            wbLastCount.current = n;
+          }
+          setVerdict((prev) => (prev ? { ...prev, processCount: n } : prev));
+        }
+        const running = !!(r.data.Running ?? (n > 0));
+        const prev = wbPrevRunning.current;
+        wbPrevRunning.current = running;
+        if (prev === null) {
+          wbStopSince.current = null;
+          void diag(`EXIT baseline running=${running} count=${n}`);
+          return;
+        }
+        if (running) {
+          wbStopSince.current = null;
+          if (wbPrompted.current) {
+            wbPrompted.current = false;
+            setWbExitPrompt(false);
+            void diag("EXIT cancelled: WorkBuddy restarted");
+          }
+          return;
+        }
         if (wbPrompted.current) return;
         const now = Date.now();
-        if (wbStopSince.current === null) { wbStopSince.current = now; return; }
-        if (now - wbStopSince.current >= 15000) {
+        if (prev) {
+          // 刚刚从运行变为退出：开始去抖计时。后续轮询必须保留这个时间，不能清零。
+          wbStopSince.current = now;
+          void diag("EXIT stopped detected, debounce started");
+          return;
+        }
+        if (wbStopSince.current === null) return; // 启动时 WorkBuddy 就是关闭状态，不提醒
+        const elapsed = now - wbStopSince.current;
+        void diag(`EXIT debounce elapsed=${elapsed}ms`);
+        if (elapsed >= 3000) {
           wbPrompted.current = true;
           setWbExitPrompt(true);
-          try { const w = getCurrentWindow(); await w.show(); await w.setFocus(); } catch { }
+          void diag("EXIT debounce passed, popup shown");
+          try {
+            const w = getCurrentWindow();
+            await w.show();
+            await w.setFocus();
+            void diag("EXIT window shown + focused");
+          } catch (e) { void diag(`EXIT window focus failed: ${String(e)}`); }
         }
-      } catch { } finally { inFlight = false; }
+      } catch (e) {
+        void diag(`EXIT poll error: ${String(e)}`);
+      } finally { inFlight = false; }
     };
     const interval = window.setInterval(() => { void poll(); }, 5000);
     const kickoff = window.setTimeout(() => { void poll(); }, 1200);
@@ -770,12 +840,12 @@ export default function App() {
           <div className="modal-card" role="dialog" aria-modal="true" aria-label={L("WorkBuddy 已退出")}>
             <div className="modal-head">
               <strong>{L("WorkBuddy 已退出")}</strong>
-              <button className="modal-close" aria-label={L("关闭")} onClick={() => setWbExitPrompt(false)}>×</button>
+              <button className="modal-close" aria-label={L("关闭")} onClick={() => { void diag("EXIT modal closed by X"); setWbExitPrompt(false); }}>×</button>
             </div>
             <p className="modal-body">{L("对话改动可能尚未推送到云端。现在执行 PUSH，避免本机进度丢失。")}</p>
             <div className="modal-foot">
-              <button className="btn ghost" onClick={() => setWbExitPrompt(false)}>{L("稍后再说")}</button>
-              <button className="btn primary" disabled={busy} onClick={() => { setWbExitPrompt(false); void doAction("push"); }}>
+              <button className="btn ghost" onClick={() => { void diag("EXIT modal later clicked"); setWbExitPrompt(false); }}>{L("稍后再说")}</button>
+              <button className="btn primary" disabled={busy} onClick={() => { void diag("EXIT modal push clicked"); setWbExitPrompt(false); void doAction("push"); }}>
                 {L("立即推送")}
               </button>
             </div>

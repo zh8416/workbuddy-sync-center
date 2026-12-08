@@ -1,4 +1,5 @@
-use std::io::{BufRead, BufReader};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
@@ -184,6 +185,21 @@ fn get_app_info(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+/// 前端诊断日志：写入本客户端 AppData 下的 diagnostic.log，
+/// 用于事后核对退出提醒/状态轮询是否按预期执行（用户测试时客户端可能被关闭）。
+#[tauri::command]
+fn append_diagnostic_log(app: tauri::AppHandle, line: String) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("diagnostic.log");
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "{}", line).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -472,7 +488,8 @@ pub fn run() {
             validate_cloud_dir,
             probe_machine,
             get_app_info,
-            exit_app
+            exit_app,
+            append_diagnostic_log
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
