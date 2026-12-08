@@ -11,6 +11,8 @@ Please add an entry here for every release commit. / 每次提交编译新版本
 
 - **EN**: The Help page now loads `doc/help.json` from GitHub official/mirror sources on every open, caches it under `%APPDATA%`, and falls back to the bundled copy offline. Help typography is unified. README (EN/中文) rewritten for the current feature set and computer changes. This bilingual changelog added.
 - **中文**: 使用说明页改为每次打开都从 GitHub 官方/镜像拉取 `doc/help.json`，带本地缓存与离线回退，文字格式统一；中英 README 按当前功能和对电脑的修改重写；新增本双语更新记录。
+- **EN**: Fixed continuous OneDrive uploads caused by read-only checks: status refresh no longer writes audit records (moved to post-push), cloud DB session diff now reads a temp snapshot instead of opening the OneDrive copy, and the local DB lock probe opens read-only. Polling frequency is unchanged.
+- **中文**: 修复只读检查导致 OneDrive 持续上传的问题：状态刷新不再写审计记录（改到推送后补写）；云端数据库对比改为读取临时快照，不再直接打开 OneDrive 里的库；本地数据库锁检测改为只读打开。轮询频率保持不变。
 
 ---
 

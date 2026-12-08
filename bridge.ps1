@@ -120,9 +120,9 @@ try {
             })
         }
         "status" {
-            # 每次刷新状态时静默回灌本机历史审计到云端共享目录（幂等，只补缺），
-            # 这样新版本装上后打开首页，其它机器即可汇总看到本机全部历史记录。
-            try { Sync-WBAuditToCloud | Out-Null } catch { }
+            # 状态刷新必须完全只读：不再在每次刷新时回灌审计到云端。
+            # 历史审计回灌改到 push 之后执行（见 "push" 分支），避免 OneDrive
+            # 每 5 秒收到一次 audit-*.jsonl 写入。
             $v   = Get-WBStatusVerdict -Deep:$Deep
             $lp  = Get-WBLastPushInfo
             $mc  = Get-WBAuditMachines
@@ -199,6 +199,8 @@ try {
         "push" {
             & $script:Log "开始推送…"
             $r = Invoke-WBPush -Force:$([bool]$Extra.Force) -Log $script:Log
+            # 推送成功后补一次历史审计回灌（幂等、只补缺），不再放在只读状态刷新里。
+            if ($r.Ok) { try { Sync-WBAuditToCloud | Out-Null } catch { } }
             Out-Result ([pscustomobject]@{ Ok=$r.Ok; Code=$r.Code; Elapsed=$r.ElapsedSec; Rule=$r.Rule })
         }
         "merge" {

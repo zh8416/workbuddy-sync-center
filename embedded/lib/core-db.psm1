@@ -274,13 +274,37 @@ function Get-WBDbSessionCount {
 }
 
 function Get-WBDbSessionDiff {
-    <# 对比两端 sessions 的 id 集合，返回仅本地/仅云端/更新时间不同 #>
+    <#
+      对比两端 sessions 的 id 集合，返回仅本地/仅云端/更新时间不同。
+      云端库位于 OneDrive 同步目录：SQLite 即使以只读方式打开 WAL 库，
+      也会在同目录创建/更新 workbuddy.db-shm，导致 OneDrive 持续上传。
+      因此先把云端库与 wal/shm 复制到系统临时目录做快照，再读取快照。
+    #>
     param([string]$LocalDb, [string]$CloudDb)
     $l = @{}; $c = @{}
+    $tmpDb = ""
     try {
         foreach ($r in Invoke-WBDbQuery -DbPath $LocalDb -Sql "select id, title, updated_at from sessions") { $l[$r.id] = $r }
-        foreach ($r in Invoke-WBDbQuery -DbPath $CloudDb -Sql "select id, title, updated_at from sessions") { $c[$r.id] = $r }
+
+        $tmpDir = Join-Path $env:TEMP ("wb-db-snapshot-" + $env:COMPUTERNAME)
+        if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null }
+        $tmpDb = Join-Path $tmpDir "workbuddy.db"
+        Copy-Item -LiteralPath $CloudDb -Destination $tmpDb -Force
+        foreach ($suffix in @("-wal", "-shm")) {
+            $src = $CloudDb + $suffix
+            if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination ($tmpDb + $suffix) -Force }
+        }
+        # 去掉云端的只读属性，避免 SQLite 无法在临时目录维护 shm
+        try { (Get-Item $tmpDb -Force).IsReadOnly = $false } catch { }
+        foreach ($r in Invoke-WBDbQuery -DbPath $tmpDb -Sql "select id, title, updated_at from sessions") { $c[$r.id] = $r }
     } catch { return $null }
+    finally {
+        if ($tmpDb) {
+            foreach ($p in @($tmpDb, ($tmpDb + "-wal"), ($tmpDb + "-shm"))) {
+                try { if (Test-Path $p) { Remove-Item -LiteralPath $p -Force } } catch { }
+            }
+        }
+    }
     $onlyLocal = @(); $onlyCloud = @(); $newerLocal = @()
     foreach ($k in $l.Keys) {
         if (-not $c.ContainsKey($k)) { $onlyLocal += $l[$k] }

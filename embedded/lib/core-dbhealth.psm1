@@ -39,11 +39,16 @@ function Get-WBFileStamp {
 }
 
 function Test-WBDbExclusive {
-    <# 尝试以独占方式打开主库；能打开=未被独占，打不开=被某进程持有句柄 #>
+    <#
+      只读探测主库是否被独占。
+      旧版用 FileAccess::ReadWrite + FileShare::None 打开，虽然不写内容，
+      但会让 OneDrive 认为文件被改动而反复上传。这里改为只读打开：
+      被独占时依然会失败，检测能力不变，且完全不碰文件内容与时间戳。
+    #>
     param([string]$Path)
     if (-not (Test-Path $Path)) { return [pscustomobject]@{ Ok=$false; Locked=$false; Error="not found" } }
     try {
-        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
         $fs.Close(); $fs.Dispose()
         return [pscustomobject]@{ Ok=$true; Locked=$false; Error="" }
     } catch {
