@@ -357,12 +357,13 @@ try {
                 IncludeSettings=$cfg.IncludeSettings; IncludeCache=$cfg.IncludeCache
                 AutoRefresh=$cfg.AutoRefresh; AutoFixDb=$cfg.AutoFixDb
                 UpdateSource=[string]$cfg.UpdateSource; UpdateCustomMirror=[string]$cfg.UpdateCustomMirror
+                WbExitReminder=[bool]$cfg.WbExitReminder; WbExitReminderStyle=[string]$cfg.WbExitReminderStyle
                 CloudDir=$cfg.CloudConfigDir; LocalRoot=$cfg.LocalRoot
                 SyncRoot=$(if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { "" })
             })
         }
         "config-set" {
-            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb','updateSource','updateCustomMirror')) {
+            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb','updateSource','updateCustomMirror','wbExitReminder','wbExitReminderStyle')) {
                 if ($null -ne $Extra.PSObject.Properties[$k]) { Save-WBConfigValue -Key $k -Value $Extra.$k }
             }
             $cfg = Get-WBConfig

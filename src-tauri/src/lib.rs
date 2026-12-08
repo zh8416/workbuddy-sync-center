@@ -107,6 +107,166 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
     std::fs::write(&p, text).map_err(|e| e.to_string())
 }
 
+/// 用 Windows API 直接统计占用 workbuddy.db 的主程序进程。
+/// 口径与 PowerShell 内核 Get-WBProcessCount 一致：只算 WorkBuddy / WorkBuddy-app，
+/// 排除 WorkBuddyUpdateService、workbuddy-cu* 等辅助/更新进程。
+#[cfg(windows)]
+pub fn count_workbuddy_main_processes() -> i32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::ProcessStatus::{EnumProcesses, GetModuleBaseNameW};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+
+    let debug = std::env::var_os("WB_MONITOR_DEBUG").is_some();
+    let mut pids: Vec<u32> = vec![0; 512];
+    let mut needed: u32;
+    loop {
+        let mut current: u32 = 0;
+        let ok = unsafe {
+            EnumProcesses(
+                pids.as_mut_ptr(),
+                (pids.len() * std::mem::size_of::<u32>()) as u32,
+                &mut current,
+            )
+        };
+        if debug {
+            eprintln!("MONITOR enum ok={} current={}", ok, current);
+        }
+        if ok == 0 { return 0; }
+        needed = current;
+        let n = (needed as usize) / std::mem::size_of::<u32>();
+        if n <= pids.len() { break; }
+        pids.resize(n + 64, 0);
+    }
+
+    let total = (needed as usize) / std::mem::size_of::<u32>();
+    let mut count = 0i32;
+    for &pid in pids.iter().take(total) {
+        if pid == 0 { continue; }
+        let handle: HANDLE = unsafe {
+            OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid)
+        };
+        if handle.is_null() {
+            if debug {
+                eprintln!("MONITOR pid={} open failed", pid);
+            }
+            continue;
+        }
+        let mut name = [0u16; 260];
+        let len = unsafe {
+            GetModuleBaseNameW(handle, std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32)
+        };
+        unsafe { CloseHandle(handle); }
+        if len == 0 {
+            if debug {
+                eprintln!("MONITOR pid={} name len=0", pid);
+            }
+            continue;
+        }
+        let s = String::from_utf16_lossy(&name[..len as usize]);
+        if debug {
+            eprintln!("MONITOR pid={} name={}", pid, s);
+        }
+        let lower = s.to_ascii_lowercase();
+        let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+        if base.eq_ignore_ascii_case("workbuddy") || base.eq_ignore_ascii_case("workbuddy-app") {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[cfg(not(windows))]
+pub fn count_workbuddy_main_processes() -> i32 { 0 }
+
+/// 后台监控：读取桥接配置；只有开关打开且样式为 windows 时才弹原生 Toast。
+fn read_reminder_config() -> (bool, String) {
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let path = std::path::Path::new(&appdata).join("com.wbsync.center").join("config.json");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = text.trim_start_matches('\u{feff}');
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let enabled = v
+        .get("WbExitReminder")
+        .or_else(|| v.get("wbExitReminder"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let style = v
+        .get("WbExitReminderStyle")
+        .or_else(|| v.get("wbExitReminderStyle"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("inapp")
+        .to_string();
+    (enabled, style)
+}
+
+#[cfg(windows)]
+pub fn show_exit_toast() {
+    use tauri_winrt_notification::Toast;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let launch_exe = exe.clone();
+    let _ = Toast::new("com.wbsync.center")
+        .title("WorkBuddy 已退出")
+        .text1("对话改动可能尚未推送，请打开同步中心执行 PUSH。")
+        .on_activated(move |_| {
+            let exe = launch_exe.clone();
+            if exe.exists() {
+                let _ = Command::new(exe).spawn();
+            }
+            Ok(())
+        })
+        .show();
+}
+
+#[cfg(not(windows))]
+pub fn show_exit_toast() {}
+
+/// 后台监控单次探测，供命令行自测：`sync-center.exe --once`
+pub fn run_monitor_once() {
+    println!("{}", count_workbuddy_main_processes());
+}
+
+/// 后台监控主循环：由计划任务在用户登录时以 `--monitor` 启动。
+pub fn run_monitor() {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let interval = std::env::var("WB_MONITOR_INTERVAL")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(5)
+        .max(1);
+    let debounce = Duration::from_secs(3);
+    let mut prev: Option<bool> = None;
+    let mut stop_since: Option<Instant> = None;
+    let mut prompted = false;
+
+    loop {
+        let running = count_workbuddy_main_processes() > 0;
+        match prev {
+            None => {}
+            Some(true) if !running => stop_since = Some(Instant::now()),
+            Some(false) if running => { stop_since = None; prompted = false; }
+            _ => {}
+        }
+        prev = Some(running);
+
+        if !running && !prompted {
+            let (enabled, style) = read_reminder_config();
+            if enabled && style == "windows" {
+                if let Some(since) = stop_since {
+                    if since.elapsed() >= debounce {
+                        show_exit_toast();
+                        prompted = true;
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(interval));
+    }
+}
+
 /// 读取关闭窗口行为（托盘/关闭事件回调使用）；任何异常都回退到 exit，避免"关不掉"。
 fn read_close_action(app: &tauri::AppHandle) -> String {
     match get_settings(app.clone()) {
@@ -185,6 +345,32 @@ fn get_app_info(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+/// 确保当前用户计划在登录时启动退出监控（重复执行会覆盖同名任务）。
+#[tauri::command]
+fn ensure_monitor_task() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = clean_path(&exe);
+    let tr = format!("\"{}\" --monitor", exe);
+    let mut cmd = Command::new("schtasks.exe");
+    cmd.args([
+        "/Create", "/TN", "WB Sync Center Exit Monitor",
+        "/TR", &tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F",
+    ]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// 进程计数：替代 PowerShell 轮询，零子进程开销。
+#[tauri::command]
+fn get_workbuddy_process_count() -> i32 {
+    count_workbuddy_main_processes()
 }
 
 /// 前端诊断日志：写入本客户端 AppData 下的 diagnostic.log，
@@ -489,7 +675,9 @@ pub fn run() {
             probe_machine,
             get_app_info,
             exit_app,
-            append_diagnostic_log
+            append_diagnostic_log,
+            get_workbuddy_process_count,
+            ensure_monitor_task
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -384,6 +384,9 @@ export default function App() {
   const wbStopSince = useRef<number | null>(null);
   const wbPrompted = useRef(false);
   const wbLastCount = useRef<number | null>(null);
+  const [reminderCfg, setReminderCfg] = useState({ enabled: false, style: "inapp" });
+  const reminderCfgRef = useRef(reminderCfg);
+  reminderCfgRef.current = reminderCfg;
   const busyRef = useRef(busy);
   const updatingRef = useRef(updating);
   const refreshInFlight = useRef(false);
@@ -568,6 +571,9 @@ export default function App() {
     void checkDbHealth({ quiet: true });
     if (!isTauri) return;
     void diag("APP monitor started");
+    void invoke("ensure_monitor_task")
+      .then(() => void diag("MONITOR task ensured"))
+      .catch((e) => void diag(`MONITOR task failed: ${String(e)}`));
     // 启动时：延迟 4 秒做一次静默更新检查，避开首次 status 读取，
     // 有新版时顶部横幅提示，不打断当前操作。
     const updateTimer = window.setTimeout(() => { void checkUpdate({ quiet: true }); }, 4000);
@@ -613,6 +619,24 @@ export default function App() {
     };
   }, [refresh, setupDone, checkDbHealth, checkUpdate]);
 
+  // 读取提醒开关与样式；设置页保存后通过事件即时刷新，不额外增加轮询。
+  useEffect(() => {
+    if (!isTauri || !setupDone) return;
+    let alive = true;
+    const load = () => {
+      void runAction("config-get").then((r) => {
+        if (!alive || !r.ok || !r.data) return;
+        setReminderCfg({
+          enabled: !!(r.data.WbExitReminder ?? r.data.wbExitReminder),
+          style: String(r.data.WbExitReminderStyle ?? r.data.wbExitReminderStyle ?? "inapp"),
+        });
+      }).catch(() => { });
+    };
+    load();
+    window.addEventListener("wbsync-config-changed", load);
+    return () => { alive = false; window.removeEventListener("wbsync-config-changed", load); };
+  }, [setupDone]);
+
   // WorkBuddy 退出提醒：5 秒轮询轻量进程探测；运行中→退出持续 3 秒才弹窗，
   // 避免自动更新重启误报。客户端在托盘后台时自动拉起主界面再提示。
   useEffect(() => {
@@ -625,20 +649,18 @@ export default function App() {
       }
       inFlight = true;
       try {
-        const r = await runAction("workbuddy-running");
-        if (!r.ok || !r.data) {
-          void diag(`EXIT probe failed: ${r.error || "no data"}`);
+        // 直接调用 Rust/Windows API 计数，不再启动 PowerShell 子进程。
+        const n = await invoke<number>("get_workbuddy_process_count");
+        if (!Number.isFinite(n)) {
+          void diag(`EXIT probe failed: ${String(n)}`);
           return;
         }
-        const n = Number(r.data.ProcessCount);
-        if (Number.isFinite(n)) {
-          if (wbLastCount.current !== n) {
-            void diag(`EXIT count=${n} running=${!!r.data.Running}`);
-            wbLastCount.current = n;
-          }
-          setVerdict((prev) => (prev ? { ...prev, processCount: n } : prev));
+        if (wbLastCount.current !== n) {
+          void diag(`EXIT count=${n} running=${n > 0} (rust)`);
+          wbLastCount.current = n;
         }
-        const running = !!(r.data.Running ?? (n > 0));
+        setVerdict((prev) => (prev ? { ...prev, processCount: n } : prev));
+        const running = n > 0;
         const prev = wbPrevRunning.current;
         wbPrevRunning.current = running;
         if (prev === null) {
@@ -655,6 +677,10 @@ export default function App() {
           }
           return;
         }
+        const cfg = reminderCfgRef.current;
+        if (!cfg.enabled) return;
+        // 原生样式交给后台计划任务统一提醒，避免客户端与后台重复弹窗。
+        if (cfg.style === "windows") return;
         if (wbPrompted.current) return;
         const now = Date.now();
         if (prev) {
@@ -1697,6 +1723,8 @@ function SettingsView() {
           includeCache: !!form.IncludeCache,
           autoRefreshSeconds: Number(form.AutoRefresh),
           autoFixDb: !!form.AutoFixDb,
+          wbExitReminder: !!form.WbExitReminder,
+          wbExitReminderStyle: String(form.WbExitReminderStyle || "inapp"),
         },
       });
       // 同步根目录属于本机设置，写入 settings.json（桥接环境变量据此注入）
@@ -1705,7 +1733,10 @@ function SettingsView() {
         await invoke("save_settings", { settings: { ...cur, sync_root: String(form.SyncRoot || "") } });
       }
       setMsg(r.ok ? "✓ 已保存" : `保存失败：${r.error}`);
-      if (r.ok) await reload();
+      if (r.ok) {
+        await reload();
+        window.dispatchEvent(new Event("wbsync-config-changed"));
+      }
     } catch (e: any) {
       setMsg(`保存失败：${e?.message || e}`);
     } finally {
@@ -1773,6 +1804,21 @@ function SettingsView() {
           <div className="setting-row">
             <div><strong>{L("自动修复数据库残留")}</strong><span>{L("启动时及同步操作后检查；发现可安全清理的残留时自动备份并改名，绝不删除数据")}</span></div>
             <input type="checkbox" checked={!!form.AutoFixDb} onChange={(e) => set("AutoFixDb", e.target.checked)} />
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("WorkBuddy 退出提醒开关")}</strong><span>{L("检测到 WorkBuddy 完全退出后提醒及时推送对话改动")}</span></div>
+            <input type="checkbox" checked={!!form.WbExitReminder} onChange={(e) => set("WbExitReminder", e.target.checked)} />
+          </div>
+          <div className="setting-row">
+            <div><strong>{L("WorkBuddy 退出提醒样式")}</strong><span>{L("客户端内显示弹窗，或使用 Windows 原生通知")}</span></div>
+            <select
+              value={form.WbExitReminderStyle || "inapp"}
+              disabled={!form.WbExitReminder}
+              onChange={(e) => set("WbExitReminderStyle", e.target.value)}
+            >
+              <option value="inapp">{L("客户端内提醒")}</option>
+              <option value="windows">{L("Windows 原生弹窗")}</option>
+            </select>
           </div>
           <div className="setting-row">
             <div><strong>{L("关闭窗口时")}</strong><span>{L("关闭窗口后继续后台运行，从托盘图标退出")}</span></div>

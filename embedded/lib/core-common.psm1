@@ -38,6 +38,7 @@ function Get-WBConfig {
             autoRefreshSeconds = 0; cloudConfigDir = ""; localRoot = ""
             autoFixDb = $false
             updateSource = "auto"; updateCustomMirror = ""
+            wbExitReminder = $false; wbExitReminderStyle = "inapp"
         }
     }
     # 云端目录：环境变量（用户指定） > config.json > 默认推导
@@ -73,6 +74,8 @@ function Get-WBConfig {
         AutoFixDb         = [bool]$raw.autoFixDb
         UpdateSource      = if ($raw.updateSource) { [string]$raw.updateSource } else { "auto" }
         UpdateCustomMirror= if ($raw.updateCustomMirror) { [string]$raw.updateCustomMirror } else { "" }
+        WbExitReminder    = [bool]$raw.wbExitReminder
+        WbExitReminderStyle = if ($raw.wbExitReminderStyle) { [string]$raw.wbExitReminderStyle } else { "inapp" }
     }
 }
 
