@@ -511,7 +511,7 @@ export default function App() {
         },
       });
       if (r.ok && r.data) {
-        setToast({ kind: "ok", text: L("已下载更新，客户端即将关闭并安装") });
+        setToast({ kind: "ok", text: L("更新包已下载并启动安装，客户端稍后会自动重启") });
         // 更新器等待本进程退出，这里主动结束自己
         window.setTimeout(async () => {
           try { await invoke("exit_app"); } catch { window.close(); }

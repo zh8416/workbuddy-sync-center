@@ -157,7 +157,7 @@ const DICT: Record<string, string> = {
   "当前版本": "Current version", "最新版本": "Latest version",
   "已是最新版本": "You are up to date", "检查于": "Checked at",
   "检查更新失败": "Update check failed", "更新失败": "Update failed",
-  "已下载更新，客户端即将关闭并安装": "Update downloaded. The client will close and install it.",
+  "更新包已下载并启动安装，客户端稍后会自动重启": "Update downloaded and installer started. The client will restart shortly.",
   "GitHub 不可用，已使用备用源": "GitHub unavailable; using fallback source",
   "GitHub 官方不可用，已尝试镜像源": "GitHub official unavailable; mirrors were tried",
   "更新源": "Update source", "当前下载源": "Active download source",

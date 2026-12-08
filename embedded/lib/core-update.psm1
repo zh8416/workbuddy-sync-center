@@ -437,43 +437,62 @@ function Start-WBUpdateApply {
 
     function Q([string]$s) { return "'" + ($s -replace "'", "''") + "'" }
 
+    # 更新器脚本里的字面量一律用 ASCII：PowerShell 5.1 读取无 BOM 的 .ps1 时按 ANSI 解码，
+    # 中文会变乱码，甚至吞掉引号导致脚本语法错误（曾导致更新静默失败）。
     $lines = @(
         '$ErrorActionPreference = "Stop"'
         '$log = ' + (Q $log)
         'function L($m){ try { Add-Content -Path $log -Value ((Get-Date -Format "HH:mm:ss")+" "+$m) -Encoding UTF8 } catch {} }'
-        'L "更新器启动"'
+        'L "updater started"'
         '$proc = ' + (Q $procName)
-        'L ("等待客户端进程退出: " + $proc)'
+        'L ("waiting for client exit: " + $proc)'
         '$waited = 0'
         'while ($waited -lt 60) {'
         '  $p = @(Get-Process -Name $proc -ErrorAction SilentlyContinue)'
         '  if ($p.Count -eq 0) { break }'
         '  Start-Sleep -Seconds 1; $waited++'
         '}'
-        'L ("等待结束, 用时 " + $waited + " 秒")'
-        'if ($waited -ge 60) { L "超时, 客户端仍在运行, 放弃安装"; exit 1 }'
+        'L ("wait finished, seconds=" + $waited)'
+        'if ($waited -ge 60) { L "timeout: client still running, abort install"; exit 1 }'
         '$pkg = ' + (Q $PackagePath)
-        'L ("开始静默安装: " + $pkg)'
+        'L ("silent install: " + $pkg)'
         'try {'
         '  $p = Start-Process -FilePath $pkg -ArgumentList "/S" -Wait -PassThru'
-        '  L ("安装退出码: " + $p.ExitCode)'
-        '} catch { L ("安装失败: " + $_.Exception.Message); exit 1 }'
+        '  $code = $p.ExitCode'
+        '  L ("install exit code: " + $code)'
+        '  if ($code -ne 0) {'
+        '    Start-Sleep -Seconds 2'
+        '    L "install failed, retry once"'
+        '    $p = Start-Process -FilePath $pkg -ArgumentList "/S" -Wait -PassThru'
+        '    $code = $p.ExitCode'
+        '    L ("retry exit code: " + $code)'
+        '  }'
+        '  if ($code -ne 0) { L ("install failed finally, code=" + $code); exit 1 }'
+        '} catch { L ("install failed: " + $_.Exception.Message); exit 1 }'
     )
     if ($ExePath) {
         $lines += @(
             '$exe = ' + (Q $ExePath)
-            'if (Test-Path $exe) { L ("重启客户端: " + $exe); Start-Process -FilePath $exe } else { L "客户端路径不存在, 跳过重启" }'
+            'if (Test-Path $exe) { L ("restart client: " + $exe); Start-Process -FilePath $exe } else { L "client path missing, skip restart" }'
         )
     } else {
-        $lines += 'L "未提供客户端路径, 请手动重新启动"'
+        $lines += 'L "no client path provided, restart manually"'
     }
-    $lines += 'L "更新器完成"'
+    $lines += 'L "updater done"'
+    $taskName = "WBUpdateApply_" + (Get-Date -Format "yyyyMMddHHmmss")
+    $lines += '$taskName = ' + (Q $taskName)
+    $lines += 'try { & schtasks.exe /Delete /TN $taskName /F | Out-Null } catch {}'
 
-    [System.IO.File]::WriteAllLines($ps1, $lines, (New-Object System.Text.UTF8Encoding($false)))
+    # 即使路径里含中文也要保证 PowerShell 5.1 正确解码：写 UTF-8 BOM。
+    [System.IO.File]::WriteAllLines($ps1, $lines, (New-Object System.Text.UTF8Encoding($true)))
 
-    Start-Process -FilePath "powershell.exe" -ArgumentList @(
-        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $ps1
-    ) -WindowStyle Hidden | Out-Null
+    # 由任务计划程序在用户交互会话中启动更新器（/IT）：
+    # 直接 Start-Process 隐藏窗口时 NSIS /S 会返回退出码 5，任务计划有正常窗口站。
+    $action = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $ps1 + '"'
+    & schtasks.exe /Create /TN $taskName /TR $action /SC ONCE /ST "00:00" /IT /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "创建更新任务失败: $LASTEXITCODE" }
+    & schtasks.exe /Run /TN $taskName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "启动更新任务失败: $LASTEXITCODE" }
 
     return [pscustomobject]@{
         Started=$true; ApplyScript=$ps1; LogPath=$log; PackagePath=$PackagePath
