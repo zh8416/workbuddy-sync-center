@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,7 +8,7 @@ import { initTheme, getThemeMode, setThemeMode, subscribeTheme, effectiveTheme, 
 
 /* ------------------------------ 类型定义 ------------------------------ */
 type NavKey =
-  | "dashboard" | "verify" | "sync" | "audit" | "backup" | "runbook" | "help" | "settings";
+  | "dashboard" | "verify" | "sync" | "audit" | "backup" | "update" | "runbook" | "help" | "settings";
 
 interface Verdict {
   level: string;
@@ -20,6 +20,7 @@ interface Verdict {
   localAhead: boolean;
   cloudAhead: boolean;
   diverged: boolean;
+  compressed: number;
   snapshot: any;
   blockers: string[];
   actions: any[];
@@ -28,6 +29,7 @@ interface Verdict {
   skills: number;
   localShow: string;
   cloudShow: string;
+  localMachineName: string;
 }
 
 interface ActionOutcome {
@@ -35,6 +37,54 @@ interface ActionOutcome {
   data?: any;
   error?: string;
   logs: string[];
+}
+
+interface UpdateSourceProbe {
+  id: string;
+  name: string;
+  prefix: string;
+  rawUrl: string;
+  ok: boolean;
+  latencyMs: number;
+  status: number;
+  error: string;
+  apiCapable: boolean;
+  builtin: boolean;
+}
+
+interface UpdateInfo {
+  ok: boolean;
+  hasUpdate: boolean;
+  localVersion: string;
+  localStampText: string;
+  remoteStampText: string;
+  remoteTime: string;
+  source: string;
+  sourceName: string;
+  autoSelected: boolean;
+  downloadUrls: string[];
+  sources: UpdateSourceProbe[];
+  probeCheckedAt: string;
+  size: number;
+  error: string;
+  githubError: string;
+  checkedAt: string;
+}
+
+function normalizeUpdateSources(d: any): UpdateSourceProbe[] {
+  const raw = Array.isArray(d?.Sources) ? d.Sources : Array.isArray(d?.sources) ? d.sources : [];
+  return raw.map((s: any) => ({
+    id: s.Id ?? s.id ?? "",
+    name: s.Name ?? s.name ?? "",
+    prefix: s.Prefix ?? s.prefix ?? "",
+    rawUrl: s.RawUrl ?? s.rawUrl ?? "",
+    ok: !!(s.Ok ?? s.ok ?? false),
+    latencyMs: Number(s.LatencyMs ?? s.latencyMs ?? 0),
+    status: Number(s.Status ?? s.status ?? 0),
+    error: s.Error ?? s.error ?? "",
+    apiCapable: !!(s.ApiCapable ?? s.apiCapable ?? false),
+    builtin: s.Builtin ?? s.builtin ?? true,
+  }));
 }
 
 interface ProgressState {
@@ -129,17 +179,24 @@ function progressPercent(p: ProgressState | null, action?: string): number {
 /* ------------------------------ 调用封装 ------------------------------ */
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+// Rust 后端用全局 BUSY 标志拒绝并发 run_action（"已有操作正在执行，请等待完成"）。
+// 前端在这里串行排队，避免进入某个页面时多个查询互相打架。
+let actionQueue: Promise<unknown> = Promise.resolve();
+
 async function runAction(action: string, opts: { force?: boolean; deep?: boolean; extra?: Record<string, any> } = {}): Promise<ActionOutcome> {
   if (!isTauri) {
     // 浏览器预览的模拟数据
     return mockAction(action);
   }
-  return await invoke<ActionOutcome>("run_action", {
+  const call = () => invoke<ActionOutcome>("run_action", {
     action,
     force: !!opts.force,
     deep: !!opts.deep,
     extra: opts.extra ? JSON.stringify(opts.extra) : null,
   });
+  const result = actionQueue.then(call, call);
+  actionQueue = result.then(() => undefined, () => undefined);
+  return await result;
 }
 
 // 后端桥接返回 PascalCase 字段，前端统一用 camelCase。
@@ -164,6 +221,7 @@ function normalizeVerdict(d: any): Verdict {
     localAhead:     d?.LocalAhead ?? d?.localAhead ?? false,
     cloudAhead:     d?.CloudAhead ?? d?.cloudAhead ?? false,
     diverged:       d?.Diverged ?? d?.diverged ?? false,
+    compressed:     d?.Compressed ?? d?.compressed ?? 0,
     snapshot: {
       ...s,
       machine: s.CloudMachine ?? s.LocalMachine ?? s.machine ?? "—",
@@ -174,13 +232,16 @@ function normalizeVerdict(d: any): Verdict {
     actions:    d?.Actions ?? d?.actions ?? [],
     lastPush: {
       ...lp,
-      machine: lp.LastPushMachine ?? lp.SnapshotMachine ?? lp.machine ?? "—",
-      time:    lp.LastPushTime ?? lp.SnapshotTime ?? lp.time ?? "",
+      // 云端快照代表最近一次真正推送到云端的设备；审计记录只在本机，跨机器会过时
+      machine: lp.SnapshotMachine ?? lp.LastPushMachine ?? lp.machine ?? "—",
+      time:    lp.SnapshotTimeLocal ?? lp.LastPushTime ?? lp.SnapshotTime ?? lp.time ?? "",
     },
     machines,
     skills:     d?.Skills ?? d?.skills ?? 0,
     localShow:  d?.LocalShow ?? d?.localShow ?? "",
     cloudShow:  d?.CloudShow ?? d?.cloudShow ?? "",
+    // 本机名必须来自本机 COMPUTERNAME，不能用快照里的机器名（那是最后一次写入云端的设备）
+    localMachineName: d?.LocalMachineName ?? d?.localMachineName ?? "",
   };
 }
 
@@ -199,6 +260,7 @@ function mockAction(action: string): ActionOutcome {
         localAhead: false,
         cloudAhead: false,
         diverged: false,
+        compressed: 0,
         blockers: [],
         actions: [],
         snapshot: { cloud: "20261205-131836-本机", local: "20261205-131836-本机" },
@@ -210,6 +272,7 @@ function mockAction(action: string): ActionOutcome {
         skills: 12,
         localShow: "C:\\Users\\demo\\.workbuddy\\projects",
         cloudShow: "<云端目录>\\shared\\projects",
+        localMachineName: "本机",
       },
     };
   }
@@ -257,6 +320,7 @@ const ICONS: Record<NavKey, string> = {
   sync: "⇅",
   audit: "☷",
   backup: "▣",
+  update: "↑",
   runbook: "✚",
   help: "?",
   settings: "⚙",
@@ -268,6 +332,7 @@ const NAV_ITEMS: { key: NavKey; label: string; group: string }[] = [
   { key: "sync", label: "同步操作", group: "main" },
   { key: "audit", label: "操作记录", group: "main" },
   { key: "backup", label: "备份管理", group: "main" },
+  { key: "update", label: "自动更新", group: "tools" },
   { key: "runbook", label: "问题处置", group: "tools" },
   { key: "help", label: "使用说明", group: "tools" },
   { key: "settings", label: "设置", group: "tools" },
@@ -293,6 +358,16 @@ export default function App() {
   const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
   const [dbFix, setDbFix] = useState<DbFixResult | null>(null);
   const [autoFixDb, setAutoFixDb] = useState(false);
+  // 自动更新：应用信息（版本 + exe 路径）、检查结果、更新动作是否进行中
+  const [appInfo, setAppInfo] = useState<{ version: string; exePath: string }>({ version: "", exePath: "" });
+  const appInfoRef = useRef<{ version: string; exePath: string }>({ version: "", exePath: "" });
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  // 更新检查串行链：启动静默检查与进入模块时的主动检查可能同时触发，
+  // 排队执行可避免 UI 状态互相覆盖，也保证每次检查都能走到 finally 复位。
+  const updateCheckChainRef = useRef<Promise<UpdateInfo | null>>(Promise.resolve(null));
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   // 主题：模块加载时读取选择并跟随系统；系统主题变化时自动更新实际主题
   useEffect(() => {
@@ -357,6 +432,100 @@ export default function App() {
     // autoFixDb 总是由调用方显式传入，故不列入依赖，避免 state 变化触发循环检查
   }, []);
 
+  // 自动更新检查：读取本机版本（含构建戳），交给后端与 GitHub 官方/镜像源比较。
+  // quiet=true 时只更新状态、不弹 toast（启动自动检查用）。
+  // probeAll=true 时并行探测所有更新源延迟，仿 OpenClash 展示。
+  const checkUpdate = useCallback((opts: { quiet?: boolean; force?: boolean; probeAll?: boolean; source?: string } = {}) => {
+    if (!isTauri) return Promise.resolve(null);
+
+    const perform = async (): Promise<UpdateInfo | null> => {
+      setCheckingUpdate(true);
+      try {
+        let info = appInfoRef.current;
+        if (!info.version) {
+          info = await invoke<{ version: string; exePath: string }>("get_app_info");
+          appInfoRef.current = info;
+          setAppInfo(info);
+        }
+        if (!info.version) return null;
+        const r = await runAction("update-check", {
+          extra: {
+            localVersion: info.version,
+            noCache: !!opts.force,
+            probeAll: !!opts.probeAll,
+            source: opts.source || "",
+          },
+        });
+        if (r.ok && r.data) {
+          const d = r.data;
+          const u: UpdateInfo = {
+            ok: !!(d.Ok ?? d.ok),
+            hasUpdate: !!(d.HasUpdate ?? d.hasUpdate),
+            localVersion: d.LocalVersion ?? d.localVersion ?? "",
+            localStampText: d.LocalStampText ?? d.localStampText ?? "",
+            remoteStampText: d.RemoteStampText ?? d.remoteStampText ?? "",
+            remoteTime: d.RemoteTime ?? d.remoteTime ?? "",
+            source: d.Source ?? d.source ?? "",
+            sourceName: d.SourceName ?? d.sourceName ?? "",
+            autoSelected: !!(d.AutoSelected ?? d.autoSelected ?? false),
+            downloadUrls: Array.isArray(d.DownloadUrls) ? d.DownloadUrls : Array.isArray(d.downloadUrls) ? d.downloadUrls : [],
+            sources: normalizeUpdateSources(d),
+            probeCheckedAt: d.ProbeCheckedAt ?? d.probeCheckedAt ?? "",
+            size: d.Size ?? d.size ?? 0,
+            error: d.Error ?? d.error ?? "",
+            githubError: d.GitHubError ?? d.githubError ?? "",
+            checkedAt: d.CheckedAt ?? d.checkedAt ?? "",
+          };
+          setUpdateInfo(u);
+          if (u.hasUpdate) setUpdateDismissed(false);
+          if (!opts.quiet && !u.ok) setToast({ kind: "err", text: u.error || L("检查更新失败") });
+          return u;
+        }
+        if (!opts.quiet) setToast({ kind: "err", text: r.error || L("检查更新失败") });
+      } catch (e: any) {
+        if (!opts.quiet) setToast({ kind: "err", text: String(e?.message || e) });
+      } finally {
+        // 无论成功、失败还是后端被占用，都必须复位，否则按钮永远停在"检测中…"
+        setCheckingUpdate(false);
+      }
+      return null;
+    };
+
+    // 与上一次检查串行；前一次失败也不能阻塞后一次
+    const prev = updateCheckChainRef.current;
+    const task = prev.then(perform, perform);
+    updateCheckChainRef.current = task.catch(() => null);
+    return task;
+  }, []);
+
+  // 立即更新：后端下载安装包并启动独立更新器（等本程序退出→静默装→重启）。
+  const applyUpdate = useCallback(async () => {
+    if (updating) return;
+    setUpdating(true);
+    try {
+      const r = await runAction("update-apply", {
+        extra: {
+          localVersion: appInfoRef.current.version,
+          exePath: appInfoRef.current.exePath,
+          source: updateInfo?.source || "",
+        },
+      });
+      if (r.ok && r.data) {
+        setToast({ kind: "ok", text: L("已下载更新，客户端即将关闭并安装") });
+        // 更新器等待本进程退出，这里主动结束自己
+        window.setTimeout(async () => {
+          try { await invoke("exit_app"); } catch { window.close(); }
+        }, 1200);
+      } else {
+        setToast({ kind: "err", text: r.error || L("更新失败") });
+      }
+    } catch (e: any) {
+      setToast({ kind: "err", text: String(e?.message || e) });
+    } finally {
+      setUpdating(false);
+    }
+  }, [updating, updateInfo?.source]);
+
   useEffect(() => {
     // 首次启动：检查是否已配置云端目录
     // 加超时兜底：即使 invoke 卡住/失败，也绝不让它把界面卡在空白状态
@@ -377,6 +546,9 @@ export default function App() {
     // 启动时：做一次数据库健康检查（静默，不打断用户；开关由检查函数自行读取）
     void checkDbHealth({ quiet: true });
     if (!isTauri) return;
+    // 启动时：延迟 4 秒做一次静默更新检查，避开首次 status 读取，
+    // 有新版时顶部横幅提示，不打断当前操作。
+    const updateTimer = window.setTimeout(() => { void checkUpdate({ quiet: true }); }, 4000);
     let unlisten: (() => void) | undefined;
     listen<{ action: string; line?: string; step?: number; total?: number; label?: string; phase?: string }>("sync-progress", (e) => {
       const p = e.payload;
@@ -394,8 +566,8 @@ export default function App() {
         });
       }
     }).then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
-  }, [refresh, setupDone, checkDbHealth]);
+    return () => { if (updateTimer) window.clearTimeout(updateTimer); unlisten?.(); };
+  }, [refresh, setupDone, checkDbHealth, checkUpdate]);
 
   const doAction = useCallback(async (action: string, opts: { force?: boolean; deep?: boolean } = {}) => {
     if (busy) return;
@@ -502,12 +674,31 @@ export default function App() {
         </header>
 
         <ProgressBanner progress={progress} busy={busy} />
+        <UpdateBanner
+          info={updateInfo}
+          dismissed={updateDismissed}
+          onApply={applyUpdate}
+          onDismiss={() => setUpdateDismissed(true)}
+          onCheck={() => void checkUpdate({ force: true, probeAll: true })}
+          busy={updating}
+          checking={checkingUpdate}
+        />
         <div className="content">
           {active === "dashboard" && <Dashboard v={verdict} doAction={doAction} onRefresh={refresh} busy={busy} progress={progress} dbHealth={dbHealth} dbFix={dbFix} />}
           {active === "verify" && <VerifyView doAction={doAction} />}
           {active === "sync" && <SyncView doAction={doAction} busy={busy} logs={logs} v={verdict} progress={progress} dbHealth={dbHealth} />}
           {active === "audit" && <AuditView />}
           {active === "backup" && <BackupView doAction={doAction} />}
+          {active === "update" && (
+            <UpdateView
+              updateInfo={updateInfo}
+              onCheckUpdate={() => void checkUpdate({ force: true, probeAll: true })}
+              onApplyUpdate={applyUpdate}
+              updating={updating}
+              checking={checkingUpdate}
+              appVersion={appInfo.version}
+            />
+          )}
           {active === "runbook" && <RunbookView doAction={doAction} />}
           {active === "help" && <HelpView />}
           {active === "settings" && <SettingsView />}
@@ -515,7 +706,7 @@ export default function App() {
 
         <footer className="statusbar">
           <span>{toast ? toast.text : L("就绪 · 状态已裁决")}</span>
-          <span className="status-right">{verdict?.snapshot?.cloud ?? "—"}</span>
+          <span className="status-right">{verdict?.localMachineName || "本机"}</span>
         </footer>
       </main>
 
@@ -534,6 +725,40 @@ function NavButton({ item, active, onClick }: { item: any; active: boolean; onCl
 }
 
 /* ------------------------------ 操作进度 ------------------------------ */
+function UpdateBanner({ info, dismissed, onApply, onDismiss, onCheck, busy, checking }: {
+  info: UpdateInfo | null;
+  dismissed: boolean;
+  onApply: () => void;
+  onDismiss: () => void;
+  onCheck: () => void;
+  busy: boolean;
+  checking: boolean;
+}) {
+  if (!info || dismissed || !info.hasUpdate) return null;
+  const src = info.sourceName || (info.source === "github" ? "GitHub" : info.source);
+  return (
+    <div className="update-banner">
+      <span className="update-icon" aria-hidden="true">↑</span>
+      <div className="update-text">
+        <strong>{L("发现新版本")}</strong>
+        <span>
+          {L("当前")} {info.localStampText || info.localVersion} → {L("最新")} {info.remoteStampText}
+          {src ? ` · ${src}` : ""}
+        </span>
+      </div>
+      <div className="update-actions">
+        <button className="btn primary" onClick={onApply} disabled={busy}>
+          {busy ? L("更新中…") : L("立即更新")}
+        </button>
+        <button className="btn ghost" onClick={onCheck} disabled={busy || checking}>
+          {checking ? L("检测中…") : L("重新检测")}
+        </button>
+        <button className="btn ghost" onClick={onDismiss} disabled={busy}>{L("稍后")}</button>
+      </div>
+    </div>
+  );
+}
+
 function ProgressBanner({ progress, busy }: { progress: ProgressState | null; busy: boolean }) {
   if (!busy || !progress) return null;
   const pct = progressPercent(progress);
@@ -615,18 +840,24 @@ function Dashboard({ v, doAction, onRefresh, busy, progress, dbHealth, dbFix }: 
   const localAhead = !!v?.localAhead;
   const cloudAhead = !!v?.cloudAhead;
   const diverged = !!v?.diverged;
+  const compressed = v?.compressed ?? 0;
   const pc = v?.processCount ?? 0;
+  const localMachineEntry = (v?.machines ?? []).find((m) => m.machine === v?.localMachineName);
 
   const pullReason = diverged
     ? "双向都有新内容，单独拉取会丢失本机进度 → 请点「智能双向合并」"
-    : cloudAhead
+    : compressed
+      ? `检测到 ${compressed} 段压缩分叉，单独拉取会丢失一端对话 → 请点「智能双向合并」`
+      : cloudAhead
       ? "云端有本机没有的新进度 → 推荐执行 PULL"
       : localAhead
         ? "本机有更新内容，此时拉取不会带来云端进度 → 请点「推送 PUSH」"
         : "本机与云端快照一致，无需拉取";
   const pushReason = diverged
     ? "双向都有新内容，单独推送会覆盖云端进度 → 请点「智能双向合并」"
-    : localAhead
+    : compressed
+      ? `检测到 ${compressed} 段压缩分叉，单独推送会覆盖一端对话 → 请点「智能双向合并」`
+      : localAhead
       ? "推荐执行 · 本机进度可直接发布到云端"
       : cloudAhead
         ? "云端更新在前，请先拉取再推送"
@@ -652,7 +883,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress, dbHealth, dbFix }: 
 
       <div className="section-title">{L("设备信息")}</div>
       <div className="info-grid">
-        <InfoCard label="设备名称" value={v?.snapshot?.machine || (typeof location !== "undefined" ? location.hostname : "本机")} hint="本机" />
+        <InfoCard label="设备名称" value={v?.localMachineName || "—"} hint="本机" />
         <InfoCard label="云端快照" value={v?.snapshot?.cloud || "—"} hint={v?.snapshot?.machine || ""} />
         <InfoCard label="同步状态" value={v?.inSync ? "已同步" : "未同步"} hint={v?.inSync ? "快照一致" : "存在分歧"} tone={v?.inSync ? "ok" : "warn"} />
         <InfoCard label="最近推送" value={v?.lastPush?.machine || "—"} hint={v?.lastPush?.time || ""} />
@@ -662,7 +893,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress, dbHealth, dbFix }: 
         <div className="panel">
           <div className="section-title">{L("资源监控")}</div>
           <div className="gauges">
-            <Gauge label="本机对话" value={v?.machines?.[0]?.count ?? 0} unit="条" pct={Math.min(100, (v?.machines?.[0]?.count ?? 0) / 3)} />
+            <Gauge label="本机对话" value={localMachineEntry?.count ?? 0} unit="条" pct={Math.min(100, (localMachineEntry?.count ?? 0) / 3)} />
             <Gauge label="本机备份" value={3} unit="份" pct={30} />
             <Gauge label="技能" value={v?.skills ?? 0} unit="个" pct={Math.min(100, (v?.skills ?? 0) * 5)} />
           </div>
@@ -1065,6 +1296,214 @@ function HelpView() {
   );
 }
 
+/* ------------------------------ 自动更新 ------------------------------ */
+function UpdateView({ updateInfo, onCheckUpdate, onApplyUpdate, updating, checking, appVersion }: {
+  updateInfo: UpdateInfo | null;
+  onCheckUpdate: () => void;
+  onApplyUpdate: () => void;
+  updating: boolean;
+  checking: boolean;
+  appVersion: string;
+}) {
+  const { data, loading, error, reload } = useQuery("config-get");
+  const [form, setForm] = useState<any>(null);
+  const [msg, setMsg] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [sourceOptions, setSourceOptions] = useState<any[]>([]);
+  const autoChecked = useRef(false);
+  useEffect(() => { if (data) setForm(data); }, [data]);
+  useEffect(() => {
+    let alive = true;
+    runAction("update-sources").then((r) => {
+      if (alive && r.ok && r.data) {
+        setSourceOptions(Array.isArray(r.data.Sources) ? r.data.Sources : []);
+      }
+    }).catch(() => { });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    if (autoChecked.current) return;
+    autoChecked.current = true;
+    onCheckUpdate();
+  }, [onCheckUpdate]);
+
+  const set = (k: string, v: any) => setForm((f: any) => ({ ...(f || {}), [k]: v }));
+  const saveSource = async () => {
+    if (!form) return;
+    setSaving(true);
+    setMsg("");
+    try {
+      const r = await runAction("config-set", {
+        extra: {
+          updateSource: String(form.UpdateSource ?? form.updateSource ?? "auto"),
+          updateCustomMirror: String(form.UpdateCustomMirror ?? form.updateCustomMirror ?? ""),
+        },
+      });
+      setMsg(r.ok ? L("✓ 已保存") : `保存失败：${r.error}`);
+      if (r.ok) { await reload(); onCheckUpdate(); }
+    } catch (e: any) {
+      setMsg(`保存失败：${e?.message || e}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const useSource = async (s: UpdateSourceProbe) => {
+    if (!s.ok || saving) return;
+    setSaving(true);
+    try {
+      const r = await runAction("config-set", { extra: { updateSource: s.id } });
+      if (r.ok) {
+        setForm((f: any) => ({ ...(f || {}), UpdateSource: s.id }));
+        setMsg(L("✓ 已保存"));
+        await reload();
+        onCheckUpdate();
+      } else {
+        setMsg(`保存失败：${r.error}`);
+      }
+    } catch (e: any) {
+      setMsg(`保存失败：${e?.message || e}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="view update-view">
+      <div className="view-head">
+        <div><h2>{L("自动更新")}</h2><p>{L("检查 GitHub 官方与镜像源，下载并安装最新版本")}</p></div>
+      </div>
+
+      <div className="settings-card update-card">
+        <div className="setting-head"><strong>{L("版本状态")}</strong></div>
+        <div className="setting-row">
+          <div><strong>{L("当前版本")}</strong><span>{appVersion || updateInfo?.localVersion || "—"}</span></div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <strong>{L("最新版本")}</strong>
+            <span>
+              {updateInfo?.hasUpdate
+                ? `${updateInfo.remoteStampText}${updateInfo.remoteTime ? " · " + updateInfo.remoteTime : ""}`
+                : updateInfo?.ok ? L("已是最新版本") : "—"}
+            </span>
+            {updateInfo?.githubError ? (
+              <span className="hint-text">{L("GitHub 官方不可用，已尝试镜像源")}</span>
+            ) : null}
+          </div>
+        </div>
+        <div className="setting-row source-row">
+          <div>
+            <strong>{L("当前下载源")}</strong>
+            <span>{L("检查更新时并行测试所有源的延迟，下载失败会自动尝试其它源")}</span>
+          </div>
+          <span className="source-summary">
+            {updateInfo
+              ? `${updateInfo.sourceName || updateInfo.source || "—"}${updateInfo.autoSelected ? " · " + L("自动选择") : ""}`
+              : "—"}
+          </span>
+        </div>
+        <div className="setting-foot">
+          <span className="hint-text">
+            {updateInfo?.checkedAt ? `${L("检查于")} ${new Date(updateInfo.checkedAt).toLocaleString()}` : ""}
+          </span>
+          <div className="update-btns">
+            <button className="btn ghost" onClick={onCheckUpdate} disabled={updating || checking || saving}>
+              {checking ? L("检测中…") : L("检查更新")}
+            </button>
+            {updateInfo?.hasUpdate && (
+              <button className="btn primary" onClick={onApplyUpdate} disabled={updating}>
+                {updating ? L("更新中…") : L("立即更新")}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="setting-head"><strong>{L("更新源设置")}</strong></div>
+        <QueryState loading={loading} error={error} />
+        {!loading && !error && form && (
+          <>
+            <div className="setting-row">
+              <div><strong>{L("更新源")}</strong><span>{L("选择 GitHub 原始地址、镜像，或自动选择延迟最低的源")}</span></div>
+              <select value={form.UpdateSource ?? form.updateSource ?? "auto"} onChange={(e) => set("UpdateSource", e.target.value)}>
+                <option value="auto">{L("自动（延迟最低）")}</option>
+                {sourceOptions.map((s) => (
+                  <option key={s.Id} value={s.Id}>{s.Name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="setting-row">
+              <div><strong>{L("自定义镜像地址")}</strong><span>{L("例如 https://gh-proxy.com/；留空则不启用")}</span></div>
+              <input
+                type="text"
+                value={form.UpdateCustomMirror ?? form.updateCustomMirror ?? ""}
+                onChange={(e) => set("UpdateCustomMirror", e.target.value)}
+                placeholder="https://gh-proxy.com/"
+                style={{ width: 280 }}
+              />
+            </div>
+            <div className="setting-foot">
+              <span className={msg.startsWith("✓") ? "ok-text" : "warn-text"}>{msg}</span>
+              <button className="btn primary" onClick={saveSource} disabled={saving}>
+                {saving ? L("保存中…") : L("保存设置")}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="settings-card">
+        <div className="setting-head">
+          <strong>{L("镜像延迟")}</strong>
+          <span className="hint-text">
+            {L("检查更新时并行测试；jsDelivr 类 CDN 只代理仓库 raw 文件，不能下载 Release 安装包，因此未列入更新源")}
+          </span>
+        </div>
+        {updateInfo?.sources?.length ? (
+          <div className="source-table-wrap">
+            <table className="source-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>{L("地址")}</th>
+                  <th>{L("延迟")}</th>
+                  <th>{L("状态")}</th>
+                  <th>{L("操作")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {updateInfo.sources.map((s, i) => (
+                  <tr key={s.id} className={s.ok ? "source-ok" : "source-bad"}>
+                    <td>{i + 1}</td>
+                    <td>
+                      <code>{s.name}</code>
+                      <small>{s.prefix || "raw.githubusercontent.com"}</small>
+                    </td>
+                    <td>
+                      <span className={`latency-pill ${s.ok ? "ok" : "bad"}`}>
+                        {s.ok ? `${s.latencyMs} ms` : "—"}
+                      </span>
+                    </td>
+                    <td>{s.ok ? L("可用") : (s.error || L("不可用"))}</td>
+                    <td>
+                      <button className="btn ghost small" disabled={!s.ok || saving} onClick={() => void useSource(s)}>
+                        {L("使用")}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="placeholder">{L("点击「检查更新」后显示各源延迟")}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------ 设置 ------------------------------ */
 function SettingsView() {
   const { data, loading, error, reload } = useQuery("config-get");
@@ -1171,6 +1610,7 @@ function SettingsView() {
           </div>
         </div>
       )}
+
     </div>
   );
 }

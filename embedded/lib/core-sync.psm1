@@ -152,6 +152,32 @@ function Invoke-WBMerge {
     $dbBefore = Get-WBDbSessionCount (Join-Path $cfg.LocalRoot "workbuddy.db")
     Say ("  已保存到 $tmp，合并前本地会话行数：$dbBefore")
 
+    # 上下文压缩双分支：pull -Force 是"长者优先覆盖"，会丢掉短侧独有对话。
+    # 先把两端压缩分支合并成一个超集写到本地，再走 pull/push，内容不丢。
+    $compressed = @($diff | Where-Object { $_.Category -eq "compressed" })
+    if ($compressed.Count -gt 0) {
+        Say ("  检测到 {0} 段上下文压缩分支，先做语义合并" -f $compressed.Count)
+        $compBackup = Join-Path $tmp "compressed"
+        New-Item -ItemType Directory -Path $compBackup -Force | Out-Null
+        foreach ($d in $compressed) {
+            $rel = $d.RelPath
+            $lp = Join-Path $cfg.LocalProjects $rel
+            $cp = Join-Path $cfg.CloudProjects $rel
+            if (-not (Test-Path $lp) -or -not (Test-Path $cp)) { Say "  [跳过] $rel 一侧文件缺失"; continue }
+            $safe = ($rel -replace '[^\w\-\.]', '_')
+            $bak = Join-Path $compBackup $safe
+            Copy-Item $lp $bak -Force
+            $mg = Merge-WBCompressedTranscript -LocalPath $lp -CloudPath $cp -OutPath $lp
+            if ($mg.Ok) {
+                Say ("  [合并] {0}：{1} 行，补入云端 {2} 条，备份 {3}" -f $rel, $mg.Lines, $mg.Merged, $bak)
+            } else {
+                Copy-Item $bak $lp -Force
+                Say ("  [中止] {0} 合并失败：{1}，已回滚" -f $rel, $mg.Error)
+                throw ("压缩分支合并失败：" + $mg.Error)
+            }
+        }
+    }
+
     Say "第 3 步 / 共 6 步：拉取云端内容"
     $r1 = Invoke-WBExternalScript -Script $cfg.SyncScript -Mode pull -Force -Log $Log
     Say ("  拉取退出码：$($r1.Code)")

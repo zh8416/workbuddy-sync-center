@@ -121,11 +121,75 @@ function Test-WBPrefixMatch {
     } catch { return -1 }
 }
 
+function Get-WBSummaryText {
+    <# 从一条 jsonl 消息里提取 cb_summary 正文；非摘要返回 $null #>
+    param($Obj)
+    if ($null -eq $Obj) { return $null }
+    $content = $null
+    if ($Obj.message -and $Obj.message.content) { $content = $Obj.message.content }
+    elseif ($Obj.content) { $content = $Obj.content }
+    if ($content -is [string]) {
+        if ($content.Contains("<cb_summary>")) { return $content }
+        return $null
+    }
+    if ($content -is [array]) {
+        foreach ($part in $content) {
+            if ($part -and $part.text -and ([string]$part.text).Contains("<cb_summary>")) { return [string]$part.text }
+        }
+    }
+    return $null
+}
+
+function Test-WBCompressedDivergence {
+    <#
+        判定两处字节差异是否只是"上下文压缩分叉"：
+        两端在分叉点附近各有一条 cb_summary，正文逐字相同，仅 id/时间戳不同。
+        返回 @{ IsCompressed; SummaryLen; LocalId; CloudId; Detail }。
+    #>
+    param([string]$PathA, [string]$PathB, [int]$DiffAt, [int]$ScanLines = 40)
+    $result = [pscustomobject]@{ IsCompressed=$false; SummaryLen=0; LocalId=""; CloudId=""; Detail="" }
+    try {
+        $aLines = @([System.IO.File]::ReadLines($PathA))
+        $bLines = @([System.IO.File]::ReadLines($PathB))
+        $start = [Math]::Max(0, $DiffAt - 2)
+        $aEnd = [Math]::Min($aLines.Count - 1, $start + $ScanLines)
+        $bEnd = [Math]::Min($bLines.Count - 1, $start + $ScanLines)
+        $aSum = $null; $bSum = $null
+        $aId = ""; $bId = ""
+        for ($i = $start; $i -le $aEnd; $i++) {
+            $o = $aLines[$i] | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $t = Get-WBSummaryText $o
+            if ($t) { $aSum = $t; $aId = [string]$o.id; break }
+        }
+        for ($i = $start; $i -le $bEnd; $i++) {
+            $o = $bLines[$i] | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $t = Get-WBSummaryText $o
+            if ($t) { $bSum = $t; $bId = [string]$o.id; break }
+        }
+        if ($null -eq $aSum -or $null -eq $bSum) {
+            $result.Detail = "差异附近未找到压缩摘要"
+            return $result
+        }
+        if ($aSum -ceq $bSum) {
+            $result.IsCompressed = $true
+            $result.SummaryLen = $aSum.Length
+            $result.LocalId = $aId
+            $result.CloudId = $bId
+            $result.Detail = "压缩分叉：两端摘要正文相同（$($aSum.Length) 字符），仅消息 id/时间戳不同"
+        } else {
+            $result.Detail = "摘要正文不同，是真实内容分叉"
+        }
+    } catch {
+        $result.Detail = "检测异常：$($_.Exception.Message)"
+    }
+    return $result
+}
+
 function Compare-WBTranscripts {
     <#
         对比两端对话。Deep 开关决定是否逐行验证前缀。
         返回每项：RelPath / LocalLines / CloudLines / Category / PrefixOk / Detail
-        Category: same | localNewer | cloudNewer | localOnly | cloudOnly | diverged | uncertain
+        Category: same | localNewer | cloudNewer | localOnly | cloudOnly | compressed | diverged | uncertain
     #>
     param(
         [Parameter(Mandatory=$true)]$LocalIndex,
@@ -172,6 +236,11 @@ function Compare-WBTranscripts {
                 else { $cat = "same"; $detail = "行数相同，内容一致" }
             } else {
                 $prefixOk = $false; $cat = "diverged"; $detail = "第 $diffAt 行起内容不同，需人工确认"
+                # 语义层：识别 WorkBuddy 上下文压缩造成的双分支——摘要正文相同则不算真分叉
+                $comp = Test-WBCompressedDivergence -PathA $l.Path -PathB $c.Path -DiffAt $diffAt
+                if ($comp.IsCompressed) {
+                    $cat = "compressed"; $detail = $comp.Detail + "，可自动合并"
+                }
             }
         } else {
             if ($l.Lines -gt $c.Lines) { $cat = "localNewer"; $detail = "本地行数更多（未逐行验证）" }
@@ -222,12 +291,13 @@ function Get-WBStatusVerdict {
         try { $DbDiff = Get-WBDbSessionDiff -LocalDb (Join-Path $cfg.LocalRoot "workbuddy.db") -CloudDb (Join-Path $cfg.SharedDir "workbuddy.db") } catch { $DbDiff = $null }
     }
 
-    $counts = @{ same=0; localNewer=0; cloudNewer=0; localOnly=0; cloudOnly=0; diverged=0; uncertain=0; conflictCopy=0 }
+    $counts = @{ same=0; localNewer=0; cloudNewer=0; localOnly=0; cloudOnly=0; compressed=0; diverged=0; uncertain=0; conflictCopy=0 }
     foreach ($d in $TranscriptDiff) { if ($counts.ContainsKey($d.Category)) { $counts[$d.Category]++ } }
 
     $localAhead = $counts.localNewer + $counts.localOnly
     $cloudAhead = $counts.cloudNewer + $counts.cloudOnly
     $diverged = $counts.diverged
+    $compressed = $counts.compressed
     $conflictCopy = $counts.conflictCopy
     $onlyLocalDb = if ($DbDiff) { @($DbDiff.OnlyLocal).Count } else { 0 }
     $onlyCloudDb = if ($DbDiff) { @($DbDiff.OnlyCloud).Count } else { 0 }
@@ -240,6 +310,9 @@ function Get-WBStatusVerdict {
     if ($diverged -gt 0) {
         $level = "danger"; $headline = "存在内容分叉，不能自动合并"
         $detail = "有 $diverged 段对话两端各自写入了不同内容。请先导出差异清单人工确认，再决定保留哪一侧。"
+    } elseif ($compressed -gt 0) {
+        $level = "warn"; $headline = "检测到压缩分叉，可智能合并"
+        $detail = "有 $compressed 段对话因两端各自压缩上下文而分叉，摘要正文相同。智能合并会自动保留两端内容，不会丢失对话。"
     } elseif ($localAhead -gt 0 -and $cloudAhead -gt 0) {
         $level = "warn"; $headline = "双向都有新内容，需要合并"
         $detail = "本机有 $localAhead 段更新/独有，云端有 $cloudAhead 段更新/独有。直接拉取或推送都会丢一侧，应使用智能双向合并。"
@@ -367,7 +440,7 @@ function Get-WBStatusVerdict {
     return [pscustomobject]@{
         Level = $level; Headline = $headline; Detail = $detail
         Counts = [pscustomobject]$counts
-        LocalAhead = $localAhead; CloudAhead = $cloudAhead; Diverged = $diverged
+        LocalAhead = $localAhead; CloudAhead = $cloudAhead; Diverged = $diverged; Compressed = $compressed
         ConflictCopy = $conflictCopy
         OnlyLocalDb = $onlyLocalDb; OnlyCloudDb = $onlyCloudDb
         InSync = $snap.InSync; Snapshot = $snap
@@ -378,6 +451,126 @@ function Get-WBStatusVerdict {
         DbDiff = $DbDiff
         GeneratedAt = (Get-Date)
     }
+}
+
+function Merge-WBCompressedTranscript {
+    <#
+        合并上下文压缩产生的双分支 jsonl（纯 PowerShell，无外部依赖）。
+        主侧默认本地：本地整段在前，云端段跳过摘要后追加，直接子消息 parentId 改指主摘要。
+        返回 @{ Ok; OutPath; Lines; LocalLines; CloudLines; Prefix; Merged; ReParented; Error }。
+        不直接覆盖源文件，由调用方备份后再替换。
+    #>
+    param(
+        [Parameter(Mandatory=$true)][string]$LocalPath,
+        [Parameter(Mandatory=$true)][string]$CloudPath,
+        [Parameter(Mandatory=$true)][string]$OutPath,
+        [ValidateSet("local","cloud")][string]$Primary = "local"
+    )
+    $r = [pscustomobject]@{ Ok=$false; OutPath=$OutPath; Lines=0; LocalLines=0; CloudLines=0; Prefix=0; Merged=0; ReParented=0; Error="" }
+    try {
+        $L = [System.IO.File]::ReadAllLines($LocalPath)
+        $C = [System.IO.File]::ReadAllLines($CloudPath)
+        $r.LocalLines = $L.Count; $r.CloudLines = $C.Count
+
+        $prefix = 0
+        $n = [Math]::Min($L.Count, $C.Count)
+        while ($prefix -lt $n -and $L[$prefix] -ceq $C[$prefix]) { $prefix++ }
+        if ($prefix -eq 0) { $r.Error = "无共同前缀"; return $r }
+        $r.Prefix = $prefix
+
+        $ls = @(); for ($i=$prefix; $i -lt $L.Count; $i++) { $ls += $L[$i] }
+        $cs = @(); for ($i=$prefix; $i -lt $C.Count; $i++) { $cs += $C[$i] }
+
+        # 找各自第一条摘要
+        $aIdx = -1; $aSum = $null; $aId = ""
+        for ($i=0; $i -lt $ls.Count; $i++) {
+            $o = $ls[$i] | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $t = Get-WBSummaryText $o
+            if ($t) { $aIdx=$i; $aSum=$t; $aId=[string]$o.id; break }
+        }
+        $bIdx = -1; $bSum = $null; $bId = ""
+        for ($i=0; $i -lt $cs.Count; $i++) {
+            $o = $cs[$i] | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $t = Get-WBSummaryText $o
+            if ($t) { $bIdx=$i; $bSum=$t; $bId=[string]$o.id; break }
+        }
+        if ($aIdx -lt 0 -or $bIdx -lt 0) { $r.Error = "分叉段未找到压缩摘要"; return $r }
+        if ($aSum -cne $bSum) { $r.Error = "摘要正文不同，是真实内容分叉，拒绝合并"; return $r }
+
+        if ($Primary -eq "local") {
+            $prim = $ls; $sec = $cs; $pIdx=$aIdx; $sIdx=$bIdx; $pId=$aId; $sId=$bId
+        } else {
+            $prim = $cs; $sec = $ls; $pIdx=$bIdx; $sIdx=$aIdx; $pId=$bId; $sId=$aId
+        }
+
+        # 两端分叉段 id 交集必须为 0，否则可能有真冲突
+        $pIds = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($line in $prim) { $o=$line|ConvertFrom-Json -ErrorAction SilentlyContinue; if($o -and $o.id){[void]$pIds.Add([string]$o.id)} }
+        foreach ($line in $sec) {
+            $o=$line|ConvertFrom-Json -ErrorAction SilentlyContinue
+            if($o -and $o.id -and $pIds.Contains([string]$o.id)) { $r.Error="两端分叉段存在共同 id $([string]$o.id)，拒绝合并"; return $r }
+        }
+
+        # 拆三段：head(共同前缀之后到分叉摘要，含摘要) + 主侧尾巴 + 从侧尾巴
+        # 两条尾巴都挂在同一个分叉摘要 $pId 下，是平行分支。
+        $head = @(); for ($i=0; $i -le $pIdx; $i++) { $head += $prim[$i] }
+        $primTail = @(); for ($i=$pIdx+1; $i -lt $prim.Count; $i++) { $primTail += $prim[$i] }
+        $secTail = @()
+        for ($i=0; $i -lt $sec.Count; $i++) {
+            if ($i -eq $sIdx) { continue }                              # 从侧摘要丢弃
+            $line = $sec[$i]
+            $o = $line | ConvertFrom-Json -ErrorAction SilentlyContinue
+            if ($o) {
+                $par = if ($o.parentId) { [string]$o.parentId } elseif ($o.logicalParentId) { [string]$o.logicalParentId } else { "" }
+                if ($par -eq $sId) {                                    # 从侧首条重挂到主侧摘要
+                    if ($o.PSObject.Properties.Name -contains "parentId") { $o.parentId = $pId }
+                    elseif ($o.PSObject.Properties.Name -contains "logicalParentId") { $o.logicalParentId = $pId }
+                    $line = ($o | ConvertTo-Json -Compress -Depth 100)
+                    $r.ReParented++
+                }
+            }
+            $secTail += $line
+        }
+
+        # WorkBuddy 以文件末尾的消息作为当前活动分支来渲染：时间更新的一侧必须放末尾。
+        # 否则用户会看到旧的那一支（症状：合并后早上内容"消失"，实际停在昨天）。
+        $getTailTs = {
+            param($seg)
+            $last = [double]0
+            foreach ($line in $seg) {
+                $o = $line | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($o -and $o.type -eq "message" -and $o.timestamp) {
+                    try { $t = [double]$o.timestamp; if ($t -gt $last) { $last = $t } } catch { }
+                }
+            }
+            return $last
+        }
+        $primTs = & $getTailTs $primTail
+        $secTs  = & $getTailTs $secTail
+
+        $out = New-Object System.Collections.Generic.List[string]
+        for ($i=0; $i -lt $prefix; $i++) { $out.Add($L[$i]) }
+        for ($i=0; $i -lt $head.Count; $i++) { $out.Add($head[$i]) }    # 共同根（含分叉摘要）
+        if ($primTs -ge $secTs) {
+            # 主侧更新：先旧(从侧)后新(主侧)，新的落末尾
+            for ($i=0; $i -lt $secTail.Count; $i++)  { $out.Add($secTail[$i]) }
+            for ($i=0; $i -lt $primTail.Count; $i++) { $out.Add($primTail[$i]) }
+        } else {
+            # 从侧更新：先旧(主侧)后新(从侧)
+            for ($i=0; $i -lt $primTail.Count; $i++) { $out.Add($primTail[$i]) }
+            for ($i=0; $i -lt $secTail.Count; $i++)  { $out.Add($secTail[$i]) }
+        }
+
+        $dir = Split-Path $OutPath -Parent
+        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($OutPath, $out.ToArray(), $utf8)
+
+        $r.Ok = $true; $r.Lines = $out.Count; $r.Merged = $sec.Count - 1
+    } catch {
+        $r.Error = $_.Exception.Message
+    }
+    return $r
 }
 
 Export-ModuleMember -Function *

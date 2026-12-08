@@ -150,6 +150,33 @@ const DICT: Record<string, string> = {
   "初始化完成": "Initialization complete",
   "初始化失败": "Initialization failed",
 
+  // 自动更新
+  "发现新版本": "New version available", "当前": "Current", "最新": "Latest",
+  "立即更新": "Update now", "稍后": "Later", "更新中…": "Updating…",
+  "检查更新": "Check for updates", "自动更新": "Auto update",
+  "当前版本": "Current version", "最新版本": "Latest version",
+  "已是最新版本": "You are up to date", "检查于": "Checked at",
+  "检查更新失败": "Update check failed", "更新失败": "Update failed",
+  "已下载更新，客户端即将关闭并安装": "Update downloaded. The client will close and install it.",
+  "GitHub 不可用，已使用备用源": "GitHub unavailable; using fallback source",
+  "GitHub 官方不可用，已尝试镜像源": "GitHub official unavailable; mirrors were tried",
+  "更新源": "Update source", "当前下载源": "Active download source",
+  "选择 GitHub 原始地址、镜像，或自动选择延迟最低的源": "Use official GitHub, a mirror, or auto-pick the fastest source",
+  "自动（延迟最低）": "Auto (lowest latency)", "自动选择": "auto-selected",
+  "自定义镜像地址": "Custom mirror URL", "例如 https://gh-proxy.com/；留空则不启用": "e.g. https://gh-proxy.com/; leave blank to disable",
+  "检查更新时并行测试所有源的延迟，下载失败会自动尝试其它源": "Latency is tested in parallel on check; failed downloads fall back to other sources",
+  "地址": "Address", "延迟": "Latency", "状态": "Status", "操作": "Action",
+  "可用": "Available", "不可用": "Unavailable", "使用": "Use",
+  "已选择，请保存设置": "Selected; click Save settings to apply",
+  "检测中…": "Testing…", "重新检测": "Re-check",
+  "jsDelivr 类 CDN 只代理仓库 raw 文件，不能下载 Release 安装包，因此未列入更新源":
+    "jsDelivr-style CDNs only mirror raw repo files, not Release installers, so they are not listed as update sources",
+  "检查 GitHub 官方与镜像源，下载并安装最新版本": "Check official GitHub and mirrors, then download and install the latest version",
+  "版本状态": "Version status", "更新源设置": "Update source settings",
+  "检查更新时并行测试；jsDelivr 类 CDN 只代理仓库 raw 文件，不能下载 Release 安装包，因此未列入更新源":
+    "Sources are tested in parallel on check; jsDelivr-style CDNs only mirror raw repo files, not Release installers",
+  "点击「检查更新」后显示各源延迟": "Click Check for updates to test and show source latency",
+
   // 语言切换
   "中文": "中文", "English": "English", "语言": "Language",
 };

@@ -37,6 +37,7 @@ function Get-WBConfig {
             confirmBeforeWrite = $true; deepVerifyByDefault = $false
             autoRefreshSeconds = 0; cloudConfigDir = ""; localRoot = ""
             autoFixDb = $false
+            updateSource = "auto"; updateCustomMirror = ""
         }
     }
     # 云端目录：环境变量（用户指定） > config.json > 默认推导
@@ -70,6 +71,8 @@ function Get-WBConfig {
         DeepVerifyDefault = [bool]$raw.deepVerifyByDefault
         AutoRefresh       = [int]$raw.autoRefreshSeconds
         AutoFixDb         = [bool]$raw.autoFixDb
+        UpdateSource      = if ($raw.updateSource) { [string]$raw.updateSource } else { "auto" }
+        UpdateCustomMirror= if ($raw.updateCustomMirror) { [string]$raw.updateCustomMirror } else { "" }
     }
 }
 

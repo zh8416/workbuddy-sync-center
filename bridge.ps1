@@ -54,6 +54,7 @@ Import-Module (Join-Path $LibDir "core-audit.psm1")    -Force -DisableNameChecki
 Import-Module (Join-Path $LibDir "core-sync.psm1")     -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-probe.psm1")    -Force -DisableNameChecking
 Import-Module (Join-Path $LibDir "core-dbhealth.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $LibDir "core-update.psm1")   -Force -DisableNameChecking
 
 # 把非 ASCII 字符转义成 \uXXXX，确保 stdout 是纯 ASCII，
 # 彻底规避 PowerShell 5.1 子进程 OEM 代码页（GBK）导致的中文乱码/JSON 截断。
@@ -118,6 +119,9 @@ try {
             })
         }
         "status" {
+            # 每次刷新状态时静默回灌本机历史审计到云端共享目录（幂等，只补缺），
+            # 这样新版本装上后打开首页，其它机器即可汇总看到本机全部历史记录。
+            try { Sync-WBAuditToCloud | Out-Null } catch { }
             $v   = Get-WBStatusVerdict -Deep:$Deep
             $lp  = Get-WBLastPushInfo
             $mc  = Get-WBAuditMachines
@@ -133,6 +137,7 @@ try {
                 LocalShow=$cfg.LocalProjects; CloudShow=$cfg.CloudProjects
                 Skills=(Get-WBSkillCount -Config $cfg)
                 CloudDir=$cfg.CloudConfigDir
+                LocalMachineName=$env:COMPUTERNAME
             })
         }
         "db-health" {
@@ -250,6 +255,11 @@ try {
             })
             Out-Result ([pscustomobject]@{ Items=$items })
         }
+        "audit-sync" {
+            # 历史审计回灌：把本机旧记录补到云端共享目录，供其它机器汇总显示
+            $r = Sync-WBAuditToCloud
+            Out-Result @{ Ok=$true; Moved=$r.Moved; Files=$r.Files; CloudDir=$r.CloudDir }
+        }
         "backups" {
             $cfg  = Get-WBConfig
             $all  = @(Get-WBAllBackups -Config $cfg)
@@ -274,6 +284,58 @@ try {
             $sections = if ($lib -and $lib.sections) { @($lib.sections) } else { @() }
             Out-Result ([pscustomobject]@{ Sections=$sections })
         }
+        "update-sources" {
+            $cfg = Get-WBConfig
+            $list = @(Get-WBUpdateSourceList -CustomMirror ([string]$cfg.UpdateCustomMirror) | ForEach-Object {
+                [pscustomobject]@{
+                    Id=$_.Id; Name=$_.Name; Prefix=$_.Prefix; RawUrl=$_.RawUrl
+                    ApiCapable=[bool]$_.ApiCapable; Builtin=[bool]$_.Builtin
+                }
+            })
+            Out-Result ([pscustomobject]@{ Sources=$list; Selected=[string]$cfg.UpdateSource })
+        }
+        "update-check" {
+            $lv = if ($null -ne $Extra.PSObject.Properties['localVersion']) { [string]$Extra.localVersion } else { "" }
+            $nc = $false
+            if ($null -ne $Extra.PSObject.Properties['noCache']) { $nc = [bool]$Extra.noCache }
+            $src = if ($null -ne $Extra.PSObject.Properties['source']) { [string]$Extra.source } else { "" }
+            $probe = $false
+            if ($null -ne $Extra.PSObject.Properties['probeAll']) { $probe = [bool]$Extra.probeAll }
+            $r = Get-WBUpdateCheck -LocalVersion $lv -Source $src -NoCache:$nc -ProbeAll:$probe
+            Out-Result ([pscustomobject]@{
+                Ok=$r.Ok; LocalVersion=$r.LocalVersion; LocalStampText=$r.LocalStampText
+                HasUpdate=$r.HasUpdate; RemoteVersion=$r.RemoteVersion
+                RemoteStampText=$r.RemoteStampText; RemoteTime=$r.RemoteTime
+                Source=$r.Source; SourceName=$r.SourceName; AutoSelected=[bool]$r.AutoSelected
+                DownloadUrl=$r.DownloadUrl; DownloadUrls=@($r.DownloadUrls); Size=$r.Size
+                Notes=$r.Notes; Error=$r.Error; GitHubError=$r.GitHubError; CheckedAt=$r.CheckedAt
+                Sources=@($r.Sources); ProbeCheckedAt=$r.ProbeCheckedAt
+            })
+        }
+        "update-apply" {
+            $lv = if ($null -ne $Extra.PSObject.Properties['localVersion']) { [string]$Extra.localVersion } else { "" }
+            $exe = if ($null -ne $Extra.PSObject.Properties['exePath']) { [string]$Extra.exePath } else { "" }
+            $src = if ($null -ne $Extra.PSObject.Properties['source']) { [string]$Extra.source } else { "" }
+            $force = $false
+            if ($null -ne $Extra.PSObject.Properties['force']) { $force = [bool]$Extra.force }
+
+            $chk = Get-WBUpdateCheck -LocalVersion $lv -Source $src
+            if (-not $chk.Ok) { Out-Result (@{ ok=$false; error=$chk.Error }); break }
+            if (-not $chk.HasUpdate -and -not $force) {
+                Out-Result (@{ ok=$false; error="已是最新版本，无需更新"; HasUpdate=$false })
+                break
+            }
+            # 下载：按所选镜像 → 官方 → 其它镜像依次尝试
+            $pkg = Save-WBUpdatePackage -DownloadUrl $chk.DownloadUrl -DownloadUrls @($chk.DownloadUrls) -ExpectedSize $chk.Size
+            # 启动独立更新器（等客户端退出→静默装→重启）
+            $apply = Start-WBUpdateApply -PackagePath $pkg -ExePath $exe
+            Out-Result ([pscustomobject]@{
+                Ok=$true; PackagePath=$pkg; ApplyScript=$apply.ApplyScript
+                LogPath=$apply.LogPath; ProcessName=$apply.ProcessName
+                WillRestart=$apply.WillRestart; RemoteStampText=$chk.RemoteStampText
+                Source=$chk.Source; SourceName=$chk.SourceName; Size=$chk.Size
+            })
+        }
         "config-get" {
             $cfg = Get-WBConfig
             Out-Result ([pscustomobject]@{
@@ -281,12 +343,13 @@ try {
                 DeepVerifyDefault=$cfg.DeepVerifyDefault; ConfirmBeforeWrite=$cfg.ConfirmBeforeWrite
                 IncludeSettings=$cfg.IncludeSettings; IncludeCache=$cfg.IncludeCache
                 AutoRefresh=$cfg.AutoRefresh; AutoFixDb=$cfg.AutoFixDb
+                UpdateSource=[string]$cfg.UpdateSource; UpdateCustomMirror=[string]$cfg.UpdateCustomMirror
                 CloudDir=$cfg.CloudConfigDir; LocalRoot=$cfg.LocalRoot
                 SyncRoot=$(if ($env:WB_SYNC_ROOT) { $env:WB_SYNC_ROOT } else { "" })
             })
         }
         "config-set" {
-            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb')) {
+            foreach ($k in @('keepLocalBackups','keepCloudBackups','deepVerifyByDefault','confirmBeforeWrite','includeSettings','includeCache','autoRefreshSeconds','autoFixDb','updateSource','updateCustomMirror')) {
                 if ($null -ne $Extra.PSObject.Properties[$k]) { Save-WBConfigValue -Key $k -Value $Extra.$k }
             }
             $cfg = Get-WBConfig

@@ -155,6 +155,22 @@ fn probe_machine(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
 }
 
+/// 客户端自身信息：版本（含构建戳）与 exe 路径，供自动更新使用。
+#[tauri::command]
+fn get_app_info(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let version = app.package_info().version.to_string();
+    let exe = std::env::current_exe()
+        .map(|p| clean_path(&p))
+        .unwrap_or_default();
+    Ok(serde_json::json!({ "version": version, "exePath": exe }))
+}
+
+/// 主动退出客户端，供自动更新流程调用（更新器会在外部等待本进程退出后再安装）。
+#[tauri::command]
+fn exit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 #[derive(Clone, serde::Serialize)]
 struct ProgressPayload {
     action: String,
@@ -380,7 +396,9 @@ pub fn run() {
             get_settings,
             save_settings,
             validate_cloud_dir,
-            probe_machine
+            probe_machine,
+            get_app_info,
+            exit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
