@@ -227,6 +227,18 @@ pub fn run_monitor_once() {
     println!("{}", count_workbuddy_main_processes());
 }
 
+/// 后台监控独立日志（无 AppHandle，直接写客户端 AppData）。
+fn monitor_log(line: &str) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let dir = std::path::Path::new(&appdata).join("com.wbsync.center");
+    if std::fs::create_dir_all(&dir).is_err() { return; }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join("diagnostic.log")) {
+        let _ = writeln!(f, "[MON] {} {}", secs, line);
+    }
+}
+
 /// 后台监控主循环：由计划任务在用户登录时以 `--monitor` 启动。
 pub fn run_monitor() {
     use std::thread;
@@ -241,13 +253,27 @@ pub fn run_monitor() {
     let mut prev: Option<bool> = None;
     let mut stop_since: Option<Instant> = None;
     let mut prompted = false;
+    let mut last_count: i32 = -1;
+    monitor_log("started");
 
     loop {
-        let running = count_workbuddy_main_processes() > 0;
+        let n = count_workbuddy_main_processes();
+        if n != last_count {
+            monitor_log(&format!("count={} running={}", n, n > 0));
+            last_count = n;
+        }
+        let running = n > 0;
         match prev {
             None => {}
-            Some(true) if !running => stop_since = Some(Instant::now()),
-            Some(false) if running => { stop_since = None; prompted = false; }
+            Some(true) if !running => {
+                stop_since = Some(Instant::now());
+                monitor_log("stopped detected, debounce started");
+            }
+            Some(false) if running => {
+                stop_since = None;
+                prompted = false;
+                monitor_log("WorkBuddy restarted, reminder cancelled");
+            }
             _ => {}
         }
         prev = Some(running);
@@ -259,6 +285,7 @@ pub fn run_monitor() {
                     if since.elapsed() >= debounce {
                         show_exit_toast();
                         prompted = true;
+                        monitor_log("native toast shown");
                     }
                 }
             }
@@ -360,11 +387,16 @@ fn ensure_monitor_task() -> Result<(), String> {
     ]);
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    // ONLOGON 触发器不会在任务刚创建时运行，必须立即拉起一次，
+    // 否则本次登录期间后台提醒完全不存在。
+    let mut run = Command::new("schtasks.exe");
+    run.args(["/Run", "/TN", "WB Sync Center Exit Monitor"]);
+    run.creation_flags(CREATE_NO_WINDOW);
+    let _ = run.output();
+    Ok(())
 }
 
 /// 进程计数：替代 PowerShell 轮询，零子进程开销。
