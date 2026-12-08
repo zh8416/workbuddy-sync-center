@@ -496,10 +496,11 @@ function Start-WBUpdateApply {
         'L ("waiting for client exit: " + $proc)'
         '$waited = 0'
         'while ($waited -lt 60) {'
-        '  $p = @(Get-Process -Name $proc -ErrorAction SilentlyContinue)'
+        '  $p = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ($proc + ".exe") -and $_.CommandLine -notlike "*--monitor*" -and $_.CommandLine -notlike "*--toast*" -and $_.CommandLine -notlike "*--once*" })'
         '  if ($p.Count -eq 0) { break }'
         '  Start-Sleep -Seconds 1; $waited++'
         '}'
+        'L ("main client processes: " + $p.Count)'
         'L ("wait finished, seconds=" + $waited)'
         'if ($waited -ge 60) { L "timeout: client still running, abort install"; exit 1 }'
         '$pkg = ' + (Q $PackagePath)
@@ -536,7 +537,7 @@ function Start-WBUpdateApply {
 
     # 由任务计划程序在用户交互会话中启动更新器（/IT）：
     # 直接 Start-Process 隐藏窗口时 NSIS /S 会返回退出码 5，任务计划有正常窗口站。
-    $action = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $ps1 + '"'
+    $action = 'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $ps1 + '"'
     & schtasks.exe /Create /TN $taskName /TR $action /SC ONCE /ST "00:00" /IT /F | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "创建更新任务失败: $LASTEXITCODE" }
     & schtasks.exe /Run /TN $taskName | Out-Null
