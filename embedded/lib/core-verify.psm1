@@ -304,12 +304,12 @@ function Get-WBStatusVerdict {
 
     $blockers = @()
     if ($procCount -gt 0) { $blockers += "WorkBuddy 仍在运行（$procCount 个进程），写操作需先完全退出（含托盘图标）" }
-    if ($diverged -gt 0) { $blockers += "存在 $diverged 段对话内容分叉，自动合并已禁用，需人工确认" }
+    # 分叉不再阻断合并：智能合并会把两端内容各留一份，再继续同步。
 
     $level = "ok"; $headline = "两边已同步"; $detail = "对话与数据库一致，可以正常使用。"
     if ($diverged -gt 0) {
-        $level = "danger"; $headline = "存在内容分叉，不能自动合并"
-        $detail = "有 $diverged 段对话两端各自写入了不同内容。请先导出差异清单人工确认，再决定保留哪一侧。"
+        $level = "warn"; $headline = "存在内容分叉，合并时会双份保留"
+        $detail = "有 $diverged 段对话两端各自写入了不同内容。智能合并会把两端版本各自备份后继续同步，不丢数据；之后可在隔离目录按需取回整理。"
     } elseif ($compressed -gt 0) {
         $level = "warn"; $headline = "检测到压缩分叉，可智能合并"
         $detail = "有 $compressed 段对话因两端各自压缩上下文而分叉，摘要正文相同。智能合并会自动保留两端内容，不会丢失对话。"
@@ -388,13 +388,13 @@ function Get-WBStatusVerdict {
     }
 
     # ---- 智能双向合并 ----
-    $mergeRec = ($canWrite -and $diverged -eq 0 -and $localAhead -gt 0 -and $cloudAhead -gt 0)
-    $mergeEnabled = $canWrite -and $diverged -eq 0
+    $mergeRec = ($canWrite -and (($localAhead -gt 0 -and $cloudAhead -gt 0) -or $diverged -gt 0))
+    $mergeEnabled = $canWrite
     $mergeReason = ""; $mergeFix = ""
     if (-not $canWrite) {
         $mergeReason = "WorkBuddy 仍在运行"; $mergeFix = $fixClose
     } elseif ($diverged -gt 0) {
-        $mergeReason = "存在分叉，需人工确认"; $mergeFix = $fixDiff
+        $mergeReason = "存在 $diverged 段分叉，合并时两端各留一份后继续"
     } elseif ($mergeRec) {
         $mergeReason = "两端都有新内容，各取超集后同步"
     }

@@ -360,6 +360,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [mergeReport, setMergeReport] = useState<{ diverged: any[]; wal: any } | null>(null);
   const [setupDone, setSetupDone] = useState(false);
   const [statusReady, setStatusReady] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
@@ -744,6 +745,12 @@ export default function App() {
           void checkDbHealth({ quiet: true });
         }
         setToast({ kind: "ok", text: "操作完成" });
+        if (action === "merge") {
+          const dv = r.data?.Diverged ?? r.data?.diverged ?? [];
+          const wal = r.data?.WalCheckpoint ?? r.data?.walCheckpoint;
+          const dvList: any[] = Array.isArray(dv) ? dv : [];
+          if (dvList.length > 0 || wal) setMergeReport({ diverged: dvList, wal: wal || null });
+        }
         await refresh();
         // 同步操作完成后做一次数据库健康检查（拉取/推送/合并最易留下锁残留）
         if (action === "pull" || action === "push" || action === "merge") {
@@ -860,6 +867,43 @@ export default function App() {
       </main>
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
+
+      {mergeReport && (
+        <div className="modal-mask" role="presentation">
+          <div className="modal-card report-card" role="dialog" aria-modal="true" aria-label={L("合并报告")}>
+            <div className="modal-head">
+              <strong>{L("合并报告：分叉已双份保留")}</strong>
+              <button className="modal-close" aria-label={L("关闭")} onClick={() => setMergeReport(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              {mergeReport.wal && (
+                <p>{mergeReport.wal.Ok
+                  ? `${L("WAL 已自动合并进主库")}：${mergeReport.wal.Result}`
+                  : `${L("WAL 合并失败")}：${mergeReport.wal.Error || ""}`}</p>
+              )}
+              {mergeReport.diverged.length > 0 && (
+                <>
+                  <p>{t("检测到 {a} 段内容分叉，两端版本已各自备份，未丢失任何一侧。合并已继续完成。", {a: mergeReport.diverged.length})}</p>
+                  <div className="report-list">
+                    {mergeReport.diverged.map((d: any, i: number) => (
+                      <div className="report-item" key={i}>
+                        <strong>{d.Friendly || d.RelPath}</strong>
+                        <span>{d.Detail}</span>
+                        <code>{L("本地备份")}：{d.LocalBackup}</code>
+                        <code>{L("云端备份")}：{d.CloudBackup}</code>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="report-hint">{L("后续方案：如需只保留一侧，请到上述隔离目录取回对应版本，覆盖 projects 下的同名对话后重新同步；确认无误后可删除隔离目录。")}</p>
+                </>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button className="btn primary" onClick={() => setMergeReport(null)}>{L("知道了")}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {wbExitPrompt && (
         <div className="modal-mask" role="presentation">
@@ -1098,7 +1142,7 @@ function Dashboard({ v, doAction, onRefresh, busy, progress, dbHealth, dbFix }: 
           onClick={() => doAction("push")}
         />
         <ActionCard
-          title="智能双向合并" desc="拉取云端 + 补回本机独有会话 + 推送，全程自动备份" tone="primary"
+          title="智能双向合并" desc={diverged ? "存在分叉：两端各留一份后继续合并，不丢数据" : "拉取云端 + 补回本机独有会话 + 推送，全程自动备份"} tone="primary"
           disabled={pc > 0} disabledReason={pc > 0 ? "请先关闭 WorkBuddy（顶部按钮）" : ""}
           active={busy && progress?.action === "merge"} progress={progressPercent(progress, "merge")}
           onClick={() => doAction("merge")}

@@ -13,6 +13,8 @@ Please add an entry here for every release commit. / 每次提交编译新版本
 - **中文**: 使用说明页改为每次打开都从 GitHub 官方/镜像拉取 `doc/help.json`，带本地缓存与离线回退，文字格式统一；中英 README 按当前功能和对电脑的修改重写；新增本双语更新记录。
 - **EN**: Fixed continuous OneDrive uploads caused by read-only checks: status refresh no longer writes audit records (moved to post-push), cloud DB session diff now reads a temp snapshot instead of opening the OneDrive copy, and the local DB lock probe opens read-only. Polling frequency is unchanged.
 - **中文**: 修复只读检查导致 OneDrive 持续上传的问题：状态刷新不再写审计记录（改到推送后补写）；云端数据库对比改为读取临时快照，不再直接打开 OneDrive 里的库；本地数据库锁检测改为只读打开。轮询频率保持不变。
+- **EN**: Smart merge no longer aborts on real transcript divergences. Both sides of each diverged transcript are backed up into a quarantine folder and the merge continues; a report opens afterwards with restore paths. Before merging, a newer WAL is safely checkpointed into the main database after a backup, so unsaved conversations are kept. Divergence is now a warning (not a blocker) in the status verdict.
+- **中文**: 智能合并遇到真分叉不再中止：两端版本各自备份到隔离目录后继续合并，完成后弹出报告列出取回路径；合并前若 WAL 比主库新，先备份再自动 checkpoint，避免丢失未落盘对话。状态裁决把分叉从"阻断"改为"警告"。
 
 ---
 

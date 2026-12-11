@@ -140,6 +140,31 @@ function Invoke-WBDbExec {
     try { [WbSqlite]::Exec($db, $Sql) } finally { [WbSqlite]::Close($db) }
 }
 
+function Invoke-WBDbCheckpoint {
+    <#
+      把 WAL 内容合并进主库（PRAGMA wal_checkpoint(TRUNCATE)）。
+      仅用于 WorkBuddy 已完全关闭、且 WAL 比主库新的场景；调用方须先备份主库与 WAL。
+      返回 @{ Ok; Result; Error }，Result 形如 "busy=0 log=1 checkpointed=5"。
+    #>
+    param([string]$DbPath)
+    if (-not (Test-Path $DbPath)) { return [pscustomobject]@{ Ok=$false; Result=""; Error="db not found" } }
+    try {
+        $db = [WbSqlite]::Open($DbPath, $false)
+        try {
+            $rows = [WbSqlite]::Query($db, "PRAGMA wal_checkpoint(TRUNCATE);")
+            $r = $rows.Rows[0]
+            $busy = [string]$r[0]; $log = [string]$r[1]; $ck = [string]$r[2]
+            $ok = ($busy -eq "0")
+            return [pscustomobject]@{
+                Ok=$ok; Result=("busy={0} log={1} checkpointed={2}" -f $busy,$log,$ck)
+                Error=$(if($ok){""}else{"WAL checkpoint busy，仍有进程占用数据库"})
+            }
+        } finally { [WbSqlite]::Close($db) }
+    } catch {
+        return [pscustomobject]@{ Ok=$false; Result=""; Error=$_.Exception.Message }
+    }
+}
+
 function Get-WBDbTableNames {
     param([string]$DbPath, [string]$Schema = "main")
     $sql = "select name from $Schema.sqlite_master where type='table' and name not like 'sqlite_%' order by name"

@@ -114,12 +114,13 @@ function Invoke-WBFixProjectDir {
 function Invoke-WBMerge {
     <#
         智能双向合并：
-          1 分析，若存在真分叉立即中止
-          2 保存合并前的本地数据库（含本地独有 session 行）
-          3 pull -Force：云端较长的对话覆盖本地较短的；本地较长的由脚本自动保留
-          4 数据库并集：把合并前本地库的行补回来
-          5 push：把合并结果发布到云端
-          6 修复分组
+          1 分析差异；真分叉不中止，改为两端各留一份到隔离目录后继续（不丢数据）
+          2 若 WAL 比主库新，备份主库后自动 checkpoint，把未落盘对话并入主库
+          3 保存合并前的本地数据库（含本地独有 session 行）
+          4 pull -Force：云端较长的对话覆盖本地较短的；本地较长的由脚本自动保留
+          5 数据库并集：把合并前本地库的行补回来
+          6 push：把合并结果发布到云端
+          7 修复分组
     #>
     param([scriptblock]$Log = $null, [switch]$SkipPush)
 
@@ -128,21 +129,82 @@ function Invoke-WBMerge {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     function Say($m) { if ($Log) { & $Log $m }; Write-WBLog $m | Out-Null }
 
-    Say "第 1 步 / 共 6 步：分析两端差异"
+    Say "第 1 步 / 共 7 步：分析两端差异"
     $li = Get-WBTranscriptIndex -Dir $cfg.LocalProjects
     $ci = Get-WBTranscriptIndex -Dir $cfg.CloudProjects
     $diff = Compare-WBTranscripts -LocalIndex $li -CloudIndex $ci -Deep
     $diverged = @($diff | Where-Object { $_.Category -eq "diverged" })
+    $divergedReport = @()
     if ($diverged.Count -gt 0) {
-        foreach ($d in $diverged) { Say ("  [分叉] " + $d.RelPath + "  " + $d.Detail) }
-        Say "发现内容分叉，已中止。请先人工确认这些对话保留哪一侧。"
-        throw "存在 $($diverged.Count) 段内容分叉，不能自动合并"
+        # 不丢数据策略：分叉对话的两端版本各自完整复制到隔离目录（不在 projects 下，
+        # 不会被下一轮差异统计当成新对话）。本地原文件保持不动，继续走合并流程；
+        # 云端分叉内容以隔离副本留存，用户可在「问题处置」里按需取回。
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $quarantine = Join-Path $cfg.SyncDir ("diverged\" + $stamp)
+        New-Item -ItemType Directory -Path $quarantine -Force | Out-Null
+        Say ("  发现 {0} 段内容分叉，两端版本已各自备份，不中止合并" -f $diverged.Count)
+        foreach ($d in $diverged) {
+            $rel = [string]$d.RelPath
+            $safe = ($rel -replace '[^\w\-\.]', '_')
+            $lp = Join-Path $cfg.LocalProjects $rel
+            $cp = Join-Path $cfg.CloudProjects $rel
+            $localBak = Join-Path $quarantine ("local__" + $safe)
+            $cloudBak = Join-Path $quarantine ("cloud__" + $safe)
+            if (Test-Path $lp) { Copy-Item $lp $localBak -Force }
+            if (Test-Path $cp) { Copy-Item $cp $cloudBak -Force }
+            $entry = [pscustomobject]@{
+                RelPath = $rel
+                Friendly = Get-WBFriendlyName $rel
+                Detail = [string]$d.Detail
+                LocalLines = [int]$d.LocalLines
+                CloudLines = [int]$d.CloudLines
+                LocalBackup = $localBak
+                CloudBackup = $cloudBak
+            }
+            $divergedReport += $entry
+            Say ("  [分叉保留] {0}：本地 {1} 行 → {2}；云端 {3} 行 → {4}" -f $entry.Friendly, $entry.LocalLines, $localBak, $entry.CloudLines, $cloudBak)
+        }
+        try {
+            $reportPath = Join-Path $quarantine "report.json"
+            $divergedReport | ConvertTo-Json -Depth 4 | Set-Content $reportPath -Encoding UTF8 -Force
+            Say ("  分叉报告：$reportPath")
+        } catch { Say ("  [警告] 分叉报告写入失败：" + $_.Exception.Message) }
+        Say "  分叉对话保留双份后继续合并；如要只留一侧，请到隔离目录人工取回并删除另一侧副本。"
     }
     $localNewer = @($diff | Where-Object { $_.Category -in @("localNewer","localOnly") })
     $cloudNewer = @($diff | Where-Object { $_.Category -in @("cloudNewer","cloudOnly") })
     Say ("  本地较新/独有 {0} 段，云端较新/独有 {1} 段" -f $localNewer.Count, $cloudNewer.Count)
 
-    Say "第 2 步 / 共 6 步：保存合并前的本地数据库"
+    Say "第 2 步 / 共 7 步：检查并合并 WAL（避免丢失未落盘对话）"
+    $walPath = Join-Path $cfg.LocalRoot "workbuddy.db-wal"
+    $dbPath = Join-Path $cfg.LocalRoot "workbuddy.db"
+    $walCheckpoint = $null
+    if ((Test-Path $walPath) -and (Test-Path $dbPath)) {
+        $walStamp = (Get-Item $walPath).LastWriteTime
+        $dbStamp = (Get-Item $dbPath).LastWriteTime
+        if ($walStamp -gt $dbStamp -and (Get-Item $walPath).Length -gt 0) {
+            $walBakDir = Join-Path $cfg.SyncDir ("cache\wal-premerge-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+            New-Item -ItemType Directory -Path $walBakDir -Force | Out-Null
+            foreach ($f in @("workbuddy.db","workbuddy.db-wal","workbuddy.db-shm")) {
+                $s = Join-Path $cfg.LocalRoot $f
+                if (Test-Path $s) { Copy-Item $s (Join-Path $walBakDir $f) -Force }
+            }
+            Say ("  WAL 比主库新，已备份到 $walBakDir，正在 checkpoint…")
+            $ck = Invoke-WBDbCheckpoint -DbPath $dbPath
+            $walCheckpoint = [pscustomobject]@{ Ok=$ck.Ok; Result=$ck.Result; Error=$ck.Error; BackupDir=$walBakDir }
+            if ($ck.Ok) {
+                Say ("  WAL checkpoint 成功：" + $ck.Result)
+            } else {
+                throw ("WAL 含未落盘数据，但自动合并失败：" + $ck.Error + "。请让 WorkBuddy 正常关闭后重试；备份在 $walBakDir")
+            }
+        } else {
+            Say "  WAL 未发现比主库更新的数据，跳过。"
+        }
+    } else {
+        Say "  未发现 WAL，跳过。"
+    }
+
+    Say "第 3 步 / 共 7 步：保存合并前的本地数据库"
     $tmp = Join-Path $cfg.SyncDir ("cache\premerge-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     foreach ($f in @("workbuddy.db","workbuddy.db-wal","workbuddy.db-shm")) {
@@ -178,7 +240,7 @@ function Invoke-WBMerge {
         }
     }
 
-    Say "第 3 步 / 共 6 步：拉取云端内容"
+    Say "第 4 步 / 共 7 步：拉取云端内容"
     $r1 = Invoke-WBExternalScript -Script $cfg.SyncScript -Mode pull -Force -Log $Log
     Say ("  拉取退出码：$($r1.Code)")
     if ($r1.Code -ne 0) {
@@ -186,7 +248,7 @@ function Invoke-WBMerge {
         throw ("拉取失败。" + $(if ($rule) { " " + $rule.title + "：" + $rule.hint } else { "" }))
     }
 
-    Say "第 4 步 / 共 6 步：数据库取并集（补回本机独有的会话记录）"
+    Say "第 5 步 / 共 7 步：数据库取并集（补回本机独有的会话记录）"
     $merge = Merge-WBDbUnion -TargetDb (Join-Path $cfg.LocalRoot "workbuddy.db") -SourceDb (Join-Path $tmp "workbuddy.db") -Log $Log
     if ($merge.Error) { throw ("数据库合并失败：" + $merge.Error) }
     $dbAfter = Get-WBDbSessionCount (Join-Path $cfg.LocalRoot "workbuddy.db")
@@ -195,7 +257,7 @@ function Invoke-WBMerge {
     if ($SkipPush) {
         Say "已跳过推送（按选项设置）。"
     } else {
-        Say "第 5 步 / 共 6 步：推送合并结果到云端"
+        Say "第 6 步 / 共 7 步：推送合并结果到云端"
         $r2 = Invoke-WBExternalScript -Script $cfg.SyncScript -Mode push -Log $Log
         Say ("  推送退出码：$($r2.Code)")
         if ($r2.Code -ne 0) {
@@ -204,7 +266,7 @@ function Invoke-WBMerge {
         }
     }
 
-    Say "第 6 步 / 共 6 步：修复分组归属"
+    Say "第 7 步 / 共 7 步：修复分组归属"
     if (Test-Path $cfg.FixGroupsScript) {
         $r3 = Invoke-WBExternalScript -Script $cfg.FixGroupsScript -Arguments @("-Apply","-Yes","-PruneDuplicates","-Quiet") -Log $Log
         Say ("  分组修复退出码：$($r3.Code)")
@@ -213,7 +275,7 @@ function Invoke-WBMerge {
     $sw.Stop()
     $snap = Get-WBSnapshot
     Add-WBAudit -Action "merge" -Result "ok" -ElapsedSec $sw.Elapsed.TotalSeconds -Snapshot $snap.CloudSnapshot `
-        -Summary ("双向合并完成：本地较新 {0} 段，云端较新 {1} 段，补入 {2} 行" -f $localNewer.Count, $cloudNewer.Count, $merge.Inserted) | Out-Null
+        -Summary ("双向合并完成：本地较新 {0} 段，云端较新 {1} 段，补入 {2} 行，分叉保留 {3} 段" -f $localNewer.Count, $cloudNewer.Count, $merge.Inserted, $divergedReport.Count) | Out-Null
 
     return [pscustomobject]@{
         Ok = $true
@@ -222,6 +284,9 @@ function Invoke-WBMerge {
         DbInserted = $merge.Inserted
         DbBefore = $dbBefore
         DbAfter = $dbAfter
+        DivergedCount = $divergedReport.Count
+        Diverged = @($divergedReport)
+        WalCheckpoint = $walCheckpoint
         ElapsedSec = $sw.Elapsed.TotalSeconds
     }
 }
